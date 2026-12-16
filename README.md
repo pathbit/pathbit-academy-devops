@@ -12,7 +12,7 @@ Uma segunda medição mostrou 5,5% a mais de vazão sem que a configuração da 
 
 **Sequência de execução** · `init` → `doctor` → `validate.mjs` (opcional) → `plan` → **`apply`** → `audit` → `validate`
 
-Na primeira vez, [prepare o projeto e escolha a conta](./0001_tuning_so/README.md#antes-da-primeira-execução). Depois, na pasta `0001_tuning_so`, execute uma linha por vez no console local. Se uma etapa falhar, pare e confira a mensagem.
+Na primeira vez, [prepare o projeto e escolha a conta](./0001_tuning_so/README.md#antes-da-primeira-execução). Depois, na pasta `0001_tuning_so`, execute uma linha por vez no terminal local ou por SSH. Se uma etapa falhar, pare e confira a mensagem.
 
 | Ordem | Comando no terminal | O que acontece |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Na primeira vez, [prepare o projeto e escolha a conta](./0001_tuning_so/README.m
 | 5 | `node src/tuning.mjs audit --seconds 30` | Mede a máquina após o tuning e gera um relatório independente. |
 | 6 | `node src/tuning.mjs validate` | Confere os ajustes do último `apply` e gera a comparação final em Markdown e HTML. |
 
-**O que muda na etapa 4?** O `apply` mede a carga novamente e pode aplicar ajustes. A análise profunda e o alto desempenho já vêm ativos no Windows, Linux e macOS. O hardware e as condições da máquina determinam quais ajustes são elegíveis.
+**O que muda na etapa 4?** O `apply` mede a carga novamente e pode aplicar ajustes. A análise profunda e o alto desempenho já vêm ativos no Windows, Linux e macOS. Ao concluir, o comando mostra como rodar o `audit` e o `validate`. O `audit` repete a instrução de validação. [Por SSH](./0001_tuning_so/README.md#como-executar-por-ssh-ou-vs-code-remote-ssh), o reinício fica bloqueado quando a sessão é detectada.
 
 **Para que serve o `validate`?** Ele compara os valores atuais com os alvos do último `apply` e mostra a variação medida naquela aplicação. Escolha `RELATORIO.md` no terminal ou `RELATORIO.html` no navegador. No mesmo terminal, basta executar o comando da etapa 6, mesmo depois do `audit`. Para outra sessão, use `node src/tuning.mjs validate ID` com o ID do `apply`. [Veja como interpretar os resultados e quando usar o teste da instalação](./0001_tuning_so/README.md#6-valide-os-ajustes).
 

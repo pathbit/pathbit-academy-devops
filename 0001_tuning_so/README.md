@@ -147,7 +147,7 @@ node src/validate.mjs
 
 O script verifica as versões das ferramentas, compara o perfil do Claude Code com a configuração esperada e executa a suíte local em ambientes de teste. Sem opções, dispensa chamadas a modelos e preserva os parâmetros do sistema. Procure `Suíte local concluída` e confira o caminho de `VALIDACAO.md`. Se aparecer `Validação incompleta`, corrija a falha e repita o teste antes de continuar.
 
-**Usando SSH ou VS Code Remote SSH?** Você pode executar esta validação no terminal remoto. Os testes de aplicação e reversão usam arquivos temporários e simulam um console local. A proteção da máquina continua ativa. Use `plan` e `audit` remotamente e execute `apply` e `rollback` no console local.
+**Usando SSH ou VS Code Remote SSH?** A suíte simula a escrita em arquivos temporários. Você pode seguir até o [apply pelo terminal remoto](#como-executar-por-ssh-ou-vs-code-remote-ssh) e desfazer os ajustes pela mesma conexão ou após reconectar.
 
 Se a suíte falhar, confira as linhas indicadas em `VALIDACAO.md` e rode `node --test tests/tuning.test.mjs` na pasta do laboratório. A mensagem “Falhou Node.js” das versões anteriores também aparecia quando um teste falhava com uma versão compatível. O teste com o modelo só começa após a aprovação da suíte local.
 
@@ -173,13 +173,32 @@ Abra `RELATORIO.md` ou `RELATORIO.html` no caminho indicado pelo terminal. Na se
 
 O perfil mais rápido pode elevar o consumo, o calor e o ruído. Para preservar o perfil atual e o teto de CPU, acrescente `--no-performance` ao `plan` e ao `apply`. Para restringir o escopo a energia ou a um alvo manual de swap, use `--basic`. Os parâmetros `--deep` e `--performance` continuam aceitos.
 
+#### Como executar por SSH ou VS Code Remote SSH
+
+Use o terminal do servidor, na pasta `0001_tuning_so`. A sequência é a mesma da sessão local. O `apply` e o `rollback` funcionam por SSH. A opção `--local` dispensa a IA e também funciona pelo terminal remoto.
+
+No Linux e no macOS, mantenha o bloqueio explícito durante toda a sessão, inclusive se algum intermediário omitir as variáveis de SSH. Para uma operação longa, você pode abrir uma sessão de `tmux` antes de começar.
+
+```sh
+export TUNING_NO_REBOOT=1
+```
+
+- **Acesso.** O `doctor` reconhece `SSH_CONNECTION`, `SSH_CLIENT`, `SSH_TTY` ou sinais do VS Code Server. Em uma sessão remota reconhecida, o executor bloqueia até a pergunta de reinício, mesmo com `TUNING_NO_REBOOT=0`.
+- **Permissão.** Quando `sysctl` ou `pmset` exigirem elevação, execute `sudo -v` no mesmo terminal antes de aplicar ou reverter. O executor usa `sudo -n` para esses comandos. Se faltar autorização, a operação falha sem pedir senha. Uma sessão que já roda como root chama as ferramentas diretamente.
+- **Servidor Linux sem sensor de energia.** Se você confirmou que a alimentação é fixa e a máquina não tem bateria, use `export TUNING_FIXED_AC=1` antes do `plan` e mantenha a variável no `apply`. Em notebooks, deixe a detecção automática.
+- **Reconexão.** Guarde o ID que aparece em `Execução` ao iniciar o `apply`. Volte à mesma máquina, conta e pasta. Use esse ID em `validate ID` ou `rollback ID`. O relatório e o diário ficam em `.runs/ID/`. A reversão dispensa a API.
+
+Se a sessão cair durante a escrita, confira primeiro se o processo continua ativo. Ao receber `SIGHUP`, o executor tenta desfazer o que já registrou durante o `apply` ou terminar um `rollback` em andamento. Uma interrupção forçada pode impedir a recuperação. Confira `RELATORIO.md`, `rollback.json` e a trava `.runs/escrita.lock` antes de repetir qualquer comando de escrita. Nunca remova a trava enquanto houver uma operação ativa.
+
 ### 4. Aplique o tuning
 
-**É aqui que os ajustes podem ser gravados.** Mantenha a mesma tarefa em execução. Use o console local. O laboratório aceita o PowerShell com ou sem elevação. Se o ajuste exigir uma permissão do Windows, use uma sessão que já tenha essa autorização. No Linux e no macOS, valide `sudo -v` para as operações que exigem `sudo -n`. Para a conferência e o rollback, preserve o clone e o acesso aos arquivos daquela execução.
+**É aqui que os ajustes podem ser gravados.** Mantenha a mesma tarefa em execução. O laboratório aceita o PowerShell com ou sem elevação. Se o ajuste exigir uma permissão do Windows, use uma sessão que já tenha essa autorização. Para a conferência e o rollback, preserve o clone e o acesso aos arquivos daquela execução.
 
 ```sh
 node src/tuning.mjs apply --seconds 30
 ```
+
+Ao concluir, o terminal e os dois relatórios mostram os próximos comandos na ordem de execução. Primeiro vem o `audit` com a mesma duração da medição. Depois vem o `validate` com o ID desta aplicação. Copie as linhas para executá-las ou siga as etapas 5 e 6.
 
 **Preciso escrever `--deep`?** O `plan` e o `apply` do roteiro já avaliam os ajustes profundos. Para a mesma medição, `apply --seconds 30` e `apply --deep --seconds 30` oferecem os mesmos candidatos. O `--deep` define o escopo da análise. Ele não aumenta o tempo de raciocínio do modelo.
 
@@ -203,7 +222,7 @@ Mantenha a mesma carga de trabalho para comparar as medições em condições se
 node src/tuning.mjs audit --seconds 30
 ```
 
-O `audit` mede duas janelas sem IA e sem escrita no sistema. O percentual exibido mostra a oscilação da sonda durante esta auditoria. Siga para o `validate` para comparar os valores de antes e depois da aplicação.
+O `audit` mede duas janelas sem IA e sem escrita no sistema. O percentual exibido mostra a oscilação da sonda durante esta auditoria. Ao final, ele mostra o comando `validate` com o ID do último `apply` deste terminal. Se aparecer `validate ID`, substitua `ID` pelo identificador do `apply`. O ID do próprio `audit` só identifica a medição independente.
 
 ### 6. Valide os ajustes
 
@@ -241,7 +260,7 @@ Divergências e pendências devolvem código de erro. Para avaliar se o trabalho
 
 **Quando informar um ID?** Se mudou de terminal, reiniciou a máquina ou quer conferir uma execução anterior, use `node src/tuning.mjs validate 20000101T120000Z-a1b2c3d4`. Substitua o exemplo pelo ID do `apply` desejado. A consulta explícita preserva a referência da sessão.
 
-Cada execução tem um ID próprio. Para localizar o último `apply`, o programa usa o identificador fornecido pelo terminal ou, na ausência dele, o identificador do processo que iniciou o Node.js. Guarda em `.runs` uma referência local por sessão. Se o registro estiver ausente ou incompleto, a conferência automática para. Use o ID explícito para aplicações antigas sem referência de sessão.
+Cada execução tem um ID próprio. Para localizar o último `apply`, o programa usa o identificador fornecido pelo terminal ou, na ausência dele, o identificador do processo que iniciou o Node.js. Fora do `tmux`, a referência da sessão remota também leva em conta a conexão e o terminal SSH, quando disponíveis. O programa guarda a referência em `.runs` sob um nome calculado por hash. Se o registro estiver ausente ou incompleto, a conferência automática para. Use o ID explícito para aplicações antigas sem referência de sessão.
 
 #### Qual é a diferença entre os comandos de validação?
 
@@ -360,7 +379,7 @@ Use `--token` com OpenCode. Para as demais APIs, escolha `--apikey` ou `--token`
 | Substituir o token e limpar a chave | `node src/tuning.mjs config --token` |
 | Trocar os modelos e manter a credencial, inclusive no OpenCode | `node src/tuning.mjs config --models "A,B"` |
 | Bloquear o reinício | `node src/tuning.mjs config --no-reboot 1` |
-| Permitir a pergunta no fim, ainda com confirmação obrigatória | `node src/tuning.mjs config --no-reboot 0` |
+| Permitir a pergunta no fim de uma aplicação em terminal local | `node src/tuning.mjs config --no-reboot 0` |
 | Gravar o perfil de API do ambiente sem perguntas | `node src/tuning.mjs config --from-env` |
 | Consultar a ajuda | `node src/tuning.mjs config --help` |
 
@@ -468,7 +487,7 @@ Ao terminar a equipe, use `/exit` e copie o ID impresso pelo lançador. Com a AP
 Se forneceu credenciais no terminal, feche essa sessão ao terminar.
 
 > [!CAUTION]
-> **Preserve o acesso à máquina.** O executor não configura SSH, chaves, agente SSH, Git, DNS, VPN, firewall, TCP, filas de conexão, serviços ou perfis do shell. Com `SSH_CONNECTION`, `SSH_CLIENT` ou `SSH_TTY` preenchida, bloqueia `apply` e `rollback` antes de escrever. A detecção depende dessas variáveis. Use o console local para mudanças e faça `plan` primeiro. Ajustes globais de CPU e memória podem afetar a latência de outros processos. Se a estação atende usuários, teste uma hipótese por vez com `--only`, em uma janela de manutenção. Um reinício encerra as conexões ativas. O bloqueio de reinício vem ativo por padrão.
+> **Preserve o acesso à máquina.** O executor não configura SSH, chaves, agente SSH, Git, DNS, VPN, firewall, TCP, filas de conexão, serviços ou perfis do shell. Faça o `plan` primeiro e mantenha uma segunda conexão disponível para conferir o acesso. Veja [como aplicar e reverter por SSH](#como-executar-por-ssh-ou-vs-code-remote-ssh). Ajustes globais de CPU e memória podem afetar a latência de outros processos. Se a estação atende usuários, teste uma hipótese por vez com `--only`, em uma janela de manutenção. Um reinício encerra as conexões ativas. O bloqueio de reinício vem ativo por padrão.
 
 ## Tuning profundo de CPU, memória e kernel
 
@@ -537,7 +556,7 @@ Depois de revisar, substitua `plan` por `apply` para aplicar. **`--local` seleci
 | `workflow` | Executa `/tuning-review` com duas revisões e confere a conclusão da tarefa. Sem aplicação. |
 | `session` | Abre um shell filho com orçamento de CPU e memória. Saia com `exit`. |
 
-**O padrão é manter a máquina ligada.** A omissão de `TUNING_NO_REBOOT` equivale a `1`. Para permitir a pergunta final, execute `node src/tuning.mjs config --no-reboot 0` para gravar `TUNING_NO_REBOOT=0` em `.claude/provider.local.env` antes de executar `apply`. O valor `1` no terminal ou no arquivo sempre prevalece. Valores inválidos mantêm o bloqueio. Confira a política efetiva com `node src/tuning.mjs doctor --local`. O valor `0` nunca confirma o reinício automaticamente. A pergunta só aparece após uma aplicação elegível concluída em um terminal interativo e com relatório salvo. Salve o trabalho antes de responder `sim`.
+**O padrão é manter a máquina ligada.** A omissão de `TUNING_NO_REBOOT` equivale a `1`. A sessão remota detectada mantém o bloqueio. Para permitir a pergunta final em um terminal local, execute `node src/tuning.mjs config --no-reboot 0` para gravar `TUNING_NO_REBOOT=0` em `.claude/provider.local.env` antes de executar `apply`. O valor `1` no terminal ou no arquivo sempre prevalece. Valores inválidos mantêm o bloqueio. Confira a política efetiva com `node src/tuning.mjs doctor --local`. O valor `0` nunca confirma o reinício automaticamente. A pergunta só aparece após uma aplicação elegível concluída em um terminal interativo e com relatório salvo. Salve o trabalho antes de responder `sim`.
 
 | Opção | Para que serve |
 | --- | --- |

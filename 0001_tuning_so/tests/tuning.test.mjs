@@ -413,28 +413,152 @@ test("SSH e rede fora da lista de aplicação e rollback", async () => {
         }
     }
 });
-test("Console SSH bloqueia escrita, mesmo com --local", () => {
-    for (const key of ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]) {
-        for (const args of [
-            ["apply", "--local", "--deep"],
-            ["rollback", "20000101T120000Z-a1b2c3d4"],
-        ]) {
-            const r = spawnSync(
-                process.execPath,
-                [join(import.meta.dirname, "../src/tuning.mjs"), ...args],
-                {
-                    encoding: "utf8",
-                    env: {
-                        ...process.env,
-                        ...simulatedConsole,
-                        [key]: "teste",
-                    },
-                },
+test("Reconhece SSH e terminais do VS Code Server mesmo sem TTY", async () => {
+    const { remoteSession } = await import("../src/provider.mjs");
+    assert.equal(
+        remoteSession({ TERM_PROGRAM: "vscode", SSH_CLIENT: "" }),
+        false,
+    );
+    for (const key of [
+        "SSH_CONNECTION",
+        "SSH_CLIENT",
+        "SSH_TTY",
+        "VSCODE_AGENT_FOLDER",
+    ])
+        assert.equal(remoteSession({ [key]: "remoto" }), true);
+    assert.ok(remoteSession({ VSCODE_REMOTE_NAME: "ssh-remote" }));
+    assert.ok(
+        remoteSession({
+            VSCODE_GIT_ASKPASS_NODE: "/home/test/.vscode-server/bin/node",
+        }),
+    );
+});
+for (const [state, env, key, target, extra] of [
+    [
+        linux,
+        { SSH_CONNECTION: "sessao-privada" },
+        "mapas",
+        131072,
+        ["--maps", "131072"],
+    ],
+    [mac, { VSCODE_REMOTE_NAME: "ssh-remote" }, "maxfiles", 125000, []],
+    [win, { SSH_TTY: "sessao-privada" }, "energia", fast, []],
+]) {
+    test(
+        "Sessão remota simulada · apply, audit, validate e rollback · " +
+            state.so,
+        (t) => {
+            const m = simulatedHost(t, state, env);
+            const value = () => JSON.parse(m.read("mock.json"))[key];
+            const r = m.cli(
+                "apply",
+                "--local",
+                "--only",
+                key,
+                "--seconds",
+                "0",
+                ...extra,
             );
-            assert.equal(r.status, 1);
-            assert.match(r.stderr, /SSH/, key);
-        }
-    }
+            assert.equal(r.status, 0, r.stdout + r.stderr);
+            assert.equal(value(), target);
+            const id = runId(r);
+            const a = m.cli("audit", "--seconds", "0");
+            assert.equal(a.status, 0, a.stdout + a.stderr);
+            for (const result of [r, a]) {
+                const base = ".runs/" + runId(result) + "/RELATORIO.";
+                for (const text of [
+                    result.stdout,
+                    m.read(base + "md"),
+                    m.read(base + "html"),
+                ]) {
+                    assert.match(text, /Sessão remota · reinício bloqueado/);
+                    assert.doesNotMatch(text, /sessao-privada/);
+                    const validate = text.indexOf(
+                        "node src/tuning.mjs validate " + id,
+                    );
+                    assert.ok(validate >= 0);
+                    if (result === r) {
+                        const audit = text.indexOf(
+                            "node src/tuning.mjs audit --seconds 0",
+                        );
+                        assert.ok(audit >= 0 && audit < validate);
+                    } else assert.ok(!text.includes("validate " + runId(a)));
+                }
+            }
+            assert.equal(m.cli("validate").status, 0);
+            assert.equal(m.cli("rollback", id).status, 0);
+            assert.equal(value(), state[key]);
+            assert.ok(!existsSync(join(m.cwd, "unexpected")));
+        },
+    );
+}
+test("Audit independente orienta a usar o ID do apply", (t) => {
+    const m = simulatedHost(t, linux, { SSH_CLIENT: "conexao" });
+    const a = m.cli("audit", "--seconds", "0");
+    assert.equal(a.status, 0);
+    assert.match(a.stdout, /node src\/tuning\.mjs validate ID/);
+    assert.ok(!a.stdout.includes("validate " + runId(a)));
+});
+test(
+    "Queda de terminal após gravar restaura o valor e libera a trava",
+    { skip: process.platform === "win32" },
+    (t) => {
+        const m = simulatedHost(t, win, { SSH_CLIENT: "conexao" });
+        m.write(
+            "src/system.mjs",
+            m
+                .read("src/system.mjs")
+                .replace(
+                    "s[k]=v;",
+                    's[k]=v;if(v===fast)process.emit("SIGHUP");',
+                ),
+        );
+        const r = m.apply();
+        assert.equal(r.status, 1);
+        assert.match(r.stdout, /estado anterior conferido/);
+        assert.doesNotMatch(r.stdout, /Próximos passos/);
+        assert.equal(m.state(), balanced);
+        assert.ok(!existsSync(join(m.cwd, ".runs/escrita.lock")));
+    },
+);
+test("Reconexão SSH isola a referência automática e permite reverter por ID", (t) => {
+    const m = simulatedHost(t, win, {
+        SSH_CONNECTION: "origem",
+        WT_SESSION: "mesmo-terminal",
+        TMUX_PANE: "",
+        ITERM_SESSION_ID: "",
+        TERM_SESSION_ID: "",
+    });
+    const r = m.apply();
+    assert.equal(r.status, 0, r.stdout);
+    const id = runId(r);
+    const reconnect = (...args) =>
+        spawnSync(process.execPath, ["src/tuning.mjs", ...args], {
+            cwd: m.cwd,
+            encoding: "utf8",
+            env: {
+                ...process.env,
+                SSH_CONNECTION: "outra",
+                WT_SESSION: "mesmo-terminal",
+                TMUX_PANE: "",
+                ITERM_SESSION_ID: "",
+                TERM_SESSION_ID: "",
+                TUNING_NO_REBOOT: "1",
+            },
+        });
+    assert.equal(reconnect("validate").status, 1);
+    assert.equal(reconnect("validate", id).status, 0);
+    if (process.platform !== "win32")
+        m.write(
+            "src/system.mjs",
+            m
+                .read("src/system.mjs")
+                .replace("s[k]=v;", 's[k]=v;process.emit("SIGHUP");'),
+        );
+    const undo = reconnect("rollback", id);
+    assert.equal(undo.status, 0, undo.stdout);
+    assert.equal(m.state(), balanced);
+    assert.ok(!existsSync(join(m.cwd, ".runs/escrita.lock")));
 });
 test("Lista fechada de sysctls de memória e CPU", async () => {
     const { sysctls } = await import("../src/system.mjs");
@@ -894,16 +1018,16 @@ test("MCP rejeita argumentos fora do esquema e IDs vazios", () => {
 // Apenas os processos que usam system.mjs simulado representam um console local.
 // A sessão real pode vir de SSH ou do terminal integrado do VS Code.
 const simulatedConsole = { SSH_CONNECTION: "", SSH_CLIENT: "", SSH_TTY: "" };
-function simulatedHost(t) {
-    const { cwd, cli } = fixture(t, simulatedConsole);
+function simulatedHost(t, state = win, env = {}) {
+    const { cwd, cli } = fixture(t, { ...simulatedConsole, ...env });
     const read = (p) => readFileSync(join(cwd, p), "utf8");
     const write = (p, s) => writeFileSync(join(cwd, p), s);
-    write("mock.json", JSON.stringify(win));
+    write("mock.json", JSON.stringify(state));
     write(
         "src/system.mjs",
         `
 import {readFileSync,writeFileSync,existsSync} from "node:fs";
-export const so="windows",balanced="${balanced}",saver="${saver}",fast="${fast}",sysctls={windows:{}};
+export const so="${state.so}",balanced="${balanced}",saver="${saver}",fast="${fast}",sysctls={windows:{},linux:{mapas:"vm.max_map_count"},macos:{maxfiles:"kern.maxfiles"}};
 export function check(ok,m){if(!ok)throw Error(m)}
 export const shell=()=>1,snapshot=()=>JSON.parse(readFileSync("mock.json")),sample=snapshot;
 export function restart(){writeFileSync("unexpected","restart")}
@@ -1260,6 +1384,7 @@ test("Pré-voo local só consulta versões, preserva settings e rejeita trava", 
             encoding: "utf8",
             env: {
                 ...process.env,
+                SSH_CLIENT: "remoto",
                 ANTHROPIC_AUTH_TOKEN: "synthetic",
                 ANTHROPIC_API_KEY: "synthetic",
             },
@@ -1267,6 +1392,7 @@ test("Pré-voo local só consulta versões, preserva settings e rejeita trava", 
     const ok = doctor();
     assert.equal(ok.status, 0, ok.stderr);
     assert.match(ok.stdout, /Nenhuma inferência/);
+    assert.match(ok.stdout, /Sessão remota · apply e rollback permitidos/);
     assert.deepEqual(before, readFileSync(file));
     assert.ok(!existsSync(join(cwd, ".runs")));
     mkdirSync(join(cwd, ".runs"));
@@ -1441,7 +1567,13 @@ test("Guias mostram init, doctor, plan, apply, audit e validate na mesma ordem",
             guide.includes("RELATORIO.html") && guide.includes("RELATORIO.md"),
             f,
         );
+        assert.match(guide, /por SSH/);
         if (f === "../README.md") continue;
+        assert.match(guide, /Como executar por SSH ou VS Code Remote SSH/);
+        assert.doesNotMatch(
+            guide,
+            /Use o console local|bloqueia `apply` e `rollback`/,
+        );
         const prep = guide.slice(
             guide.indexOf("### Antes da primeira execução"),
             guide.indexOf("### 1. Inicialize"),
@@ -1615,7 +1747,7 @@ test("validate compara com o apply, registra divergências e preserva a máquina
     const m = simulatedHost(t);
     const applied = m.apply(),
         id = runId(applied);
-    assert.match(applied.stdout, /node src\/tuning\.mjs validate$/m);
+    assert.ok(applied.stdout.includes("node src/tuning.mjs validate " + id));
     const report = (r) => m.read(".runs/" + runId(r) + "/RELATORIO.md");
     const original = report(applied);
     const valid = m.cli("validate", id);

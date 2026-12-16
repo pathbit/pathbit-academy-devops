@@ -37,7 +37,7 @@ import {
     budget,
 } from "./policy.mjs";
 import { journal, validateJournal, canRestart } from "./journal.mjs";
-import { restartBlocked } from "./provider.mjs";
+import { remoteSession, restartBlocked } from "./provider.mjs";
 import { configure, ask, setup } from "./claude.mjs";
 
 const root = join(import.meta.dirname, ".."),
@@ -97,6 +97,9 @@ function parse() {
         );
         console.log(
             "validate [ID] confere os valores atuais contra os alvos do último apply neste terminal. Use o ID para outra execução. Exibe a comparação do apply em RELATORIO.md e RELATORIO.html, sem alterar o sistema ou chamar a IA.",
+        );
+        console.log(
+            "SSH e VS Code Remote SSH permitem apply e rollback ID. O reinício fica bloqueado em sessões remotas detectadas. --local dispensa a IA.",
         );
         process.exit(0);
     }
@@ -254,6 +257,8 @@ function terminalKey() {
               name === "TMUX_PANE" ? process.env.TMUX : undefined,
           ]
         : ["parent", process.ppid];
+    if (remoteSession() && name !== "TMUX_PANE")
+        session.push("remote", process.env.SSH_CONNECTION, process.env.SSH_TTY);
     return createHash("sha256")
         .update(JSON.stringify([host, session]))
         .digest("hex");
@@ -337,6 +342,30 @@ function validateTargets(rows, total, current) {
         : "Nenhum ajuste selecionado na aplicação. Nada a validar.";
     return { ok: confirmed === total, summary, lines };
 }
+function nextSteps(o, id, reference) {
+    if (o.mode === "apply")
+        return {
+            title: "Próximos passos · mantenha a mesma carga durante o audit.",
+            commands: [
+                "node src/tuning.mjs audit --seconds " + o.seconds,
+                "node src/tuning.mjs validate " + id,
+            ],
+        };
+    if (o.mode !== "audit") return;
+    let target;
+    try {
+        target = lastApply(reference);
+    } catch {
+        // Uma auditoria independente não escolhe uma aplicação de outro terminal.
+    }
+    return {
+        title: target
+            ? "Próximo passo · confira o último apply deste terminal."
+            : "Para conferir um ajuste, substitua ID pelo identificador do apply.",
+        commands: ["node src/tuning.mjs validate " + (target ?? "ID")],
+    };
+}
+
 function report(o, id, info) {
     const { before: b, after: a, plan, review, state, session } = info;
     const out = [
@@ -345,6 +374,7 @@ function report(o, id, info) {
         `**${o.mode}** · ${state}`,
         "",
     ];
+    if (info.remote) out.push("Sessão remota · reinício bloqueado.", "");
     if (info.comparison) out.push(...comparisonLines(info.comparison));
     if (info.validation) {
         const { summary, lines } = info.validation;
@@ -454,6 +484,15 @@ function report(o, id, info) {
                     ".",
             );
     }
+    if (info.next)
+        out.push(
+            "",
+            "## Próximos passos",
+            "",
+            info.next.title,
+            "",
+            ...info.next.commands.map((command) => "    " + command),
+        );
     out.push("", "## Conferência e rollback", "");
     if (session)
         out.push(
@@ -466,13 +505,14 @@ function report(o, id, info) {
         );
     else if ((o.run || o.mode === "apply") && Object.keys(plan).length) {
         const ref = o.run || id;
-        if (!o.run)
+        if (o.run) out.push("Execução original · " + ref);
+        else {
             out.push(
                 "Confira os parâmetros registrados. O rollback preserva valores diferentes do original e do alvo.",
-                "",
-                "    node src/tuning.mjs validate " + ref,
             );
-        else out.push("Execução original · " + ref);
+            if (!info.next)
+                out.push("", "    node src/tuning.mjs validate " + ref);
+        }
         out.push("", "    node src/tuning.mjs rollback " + ref);
     } else out.push("Sem ajuste de sistema registrado nesta execução.");
     return out.join("\n") + "\n";
@@ -487,13 +527,7 @@ async function main() {
         return updateConfig(process.argv.slice(3));
     }
     const o = parse();
-    const remote = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].some(
-        (k) => !!process.env[k],
-    );
-    check(
-        !remote || !["apply", "rollback"].includes(o.mode),
-        "Sessão SSH detectada. Use audit ou plan e faça a alteração no console local.",
-    );
+    const remote = remoteSession();
     if (o.mode === "setup") return setup();
     if (o.mode === "env") {
         const { showConfig } = await import("./config.mjs");
@@ -515,7 +549,7 @@ async function main() {
         );
         return;
     }
-    const noReboot = o.mode !== "apply" || restartBlocked();
+    const noReboot = remote || o.mode !== "apply" || restartBlocked();
     dir(runs);
     const terminal = terminalKey();
     const reference = join(runs, "terminal-" + terminal + ".json");
@@ -540,14 +574,28 @@ async function main() {
         log,
         `# Execução ${id}\n\nSe interrompida, confira o relatório e o diário da aplicação antes de qualquer tentativa de rollback.\n`,
     );
-    console.log("Execução", id);
-    if (o.mode === "validate") console.log("Aplicação selecionada · " + o.run);
     let interrupted = false,
         saved,
         recovering = false;
     const interrupt = () => {
         interrupted = true;
     };
+    // Se o terminal cair, tente restaurar a aplicação. Deixe um rollback já iniciado terminar.
+    const hangup = () => {
+        if (o.mode === "apply") interrupt();
+    };
+    if (remote) {
+        // Uma saída SSH fechada não deve interromper a recuperação ou deixar a trava órfã.
+        const disconnected = (err) => {
+            if (!["EPIPE", "EIO", "ECONNRESET"].includes(err.code)) throw err;
+            hangup();
+        };
+        process.stdout.on("error", disconnected);
+        process.stderr.on("error", disconnected);
+        console.log("Sessão remota · reinício bloqueado.");
+    }
+    console.log("Execução", id);
+    if (o.mode === "validate") console.log("Aplicação selecionada · " + o.run);
     const owns = () =>
         locked &&
         lstatSync(lock, { throwIfNoEntry: false })?.isFile() &&
@@ -573,7 +621,13 @@ async function main() {
             saved = snapshot;
         },
     };
-    const info = { before: {}, after: {}, plan: {}, state: "Incompleta" };
+    const info = {
+        remote,
+        before: {},
+        after: {},
+        plan: {},
+        state: "Incompleta",
+    };
     let history;
     let locked = false,
         rows = {},
@@ -587,6 +641,7 @@ async function main() {
                 );
                 writeFileSync(lock, id, { flag: "wx", mode: 0o600 });
                 locked = true;
+                if (process.platform !== "win32") process.on("SIGHUP", hangup);
                 if (o.mode === "apply") {
                     // Registre a tentativa antes de medir. Uma falha não pode levar à validação silenciosa de um apply antigo.
                     write(reference, { run: id });
@@ -596,6 +651,7 @@ async function main() {
             }
             const b = (info.before = await sample(o.seconds));
             save("antes", b);
+            if (locked) guard();
             if (o.mode === "session") {
                 check(
                     process.stdin.isTTY && !b.isolado,
@@ -732,9 +788,11 @@ async function main() {
                 }[o.mode] || "Concluída";
             if (o.mode === "apply" && !Object.keys(info.plan).length)
                 info.state += " sem alterações";
+            info.next = nextSteps(o, id, reference);
             write(log, report(o, id, info));
             ok = info.validation?.ok ?? true;
         } catch (err) {
+            delete info.next;
             delete info.comparison;
             info.state = "Falha · " + err.message;
             if (o.mode === "apply" && locked && saved) {
@@ -772,19 +830,10 @@ async function main() {
             console.log(
                 "Confira a proposta. Para aplicar, use apply com as mesmas opções. A carga será medida novamente.",
             );
-        if (ok && o.mode === "apply")
-            console.log(
-                "Mantenha a carga e rode node src/tuning.mjs audit --seconds " +
-                    o.seconds,
-            );
-        if (ok && o.mode === "audit" && existsSync(reference))
-            console.log(
-                "Confira o último apply deste terminal com node src/tuning.mjs validate",
-            );
-        if (ok && o.mode === "apply")
-            console.log(
-                "Depois, no mesmo terminal, confira os ajustes com node src/tuning.mjs validate",
-            );
+        if (ok && info.next) {
+            console.log(info.next.title);
+            for (const command of info.next.commands) console.log(command);
+        }
         if (info.validation) console.log(info.validation.summary);
         const eligible = () =>
             canRestart({
@@ -824,6 +873,7 @@ async function main() {
             }
         }
     } finally {
+        process.off("SIGHUP", hangup);
         process.off("SIGINT", interrupt);
         process.off("SIGTERM", interrupt);
         if (owns()) unlinkSync(lock);

@@ -18,6 +18,7 @@ import {
     goAccess,
     providerSource,
     restartBlocked,
+    remoteSession,
 } from "./provider.mjs";
 
 const root = join(import.meta.dirname, "..");
@@ -92,7 +93,7 @@ export async function doctor({ local, "go-access": access }) {
             );
     }
     console.log(
-        restartBlocked()
+        remoteSession() || restartBlocked()
             ? "TUNING_NO_REBOOT=1 · reinício bloqueado"
             : "TUNING_NO_REBOOT=0 · confirmação humana obrigatória",
     );
@@ -138,11 +139,10 @@ export async function doctor({ local, "go-access": access }) {
             );
         }
     }
-    const remote = ["SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"].some(
-        (k) => process.env[k],
-    );
-    if (remote)
-        console.log("Sessão SSH · apply e rollback exigem console local.");
+    if (remoteSession())
+        console.log(
+            "Sessão remota · apply e rollback permitidos · reinício bloqueado mesmo com TUNING_NO_REBOOT=0.",
+        );
     console.log(
         local
             ? "Pronto para diagnóstico local."

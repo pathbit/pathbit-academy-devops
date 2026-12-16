@@ -68,6 +68,21 @@ export function providerSource() {
     const { TUNING_NO_REBOOT, ...api } = localConfig();
     return Object.values(api).some((s) => s.trim()) ? api : process.env;
 }
+// O agente remoto do VS Code pode iniciar um terminal sem SSH_TTY.
+export function remoteSession(env = process.env) {
+    return (
+        ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "VSCODE_AGENT_FOLDER"].some(
+            (k) => Boolean(env[k]),
+        ) ||
+        env.VSCODE_REMOTE_NAME === "ssh-remote" ||
+        [env.VSCODE_GIT_ASKPASS_NODE, env.VSCODE_GIT_ASKPASS_MAIN].some(
+            (p) =>
+                p?.includes(".vscode-server/") ||
+                p?.includes(".vscode-server-insiders/"),
+        )
+    );
+}
+
 export function blocksRestart(...values) {
     // Uma restrição de qualquer origem prevalece. Só um zero explícito libera a pergunta.
     const flags = values.filter((v) => v !== undefined);

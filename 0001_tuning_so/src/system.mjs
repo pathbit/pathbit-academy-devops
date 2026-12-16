@@ -330,13 +330,19 @@ export async function sample(seconds = 0) {
     s.sha256_mib_s = probe();
     return s;
 }
+// Em servidores mínimos, root pode executar a ferramenta nativa sem o pacote sudo.
+function privileged(bin, ...args) {
+    if (process.getuid() === 0) return native(bin, ...args);
+    return native("/usr/bin/sudo", "-n", bin, ...args);
+}
+
 export function change(k, v, s) {
     if (Object.hasOwn(sysctls[so], k)) {
         check(Number.isSafeInteger(v), "Inteiro obrigatório");
-        return native(
-            "/usr/bin/sudo",
-            "-n",
-            "/usr/sbin/sysctl",
+        return privileged(
+            so === "linux" && !existsSync("/usr/sbin/sysctl")
+                ? "/sbin/sysctl"
+                : "/usr/sbin/sysctl",
             "-w",
             sysctls[so][k] + "=" + v,
         );
@@ -352,7 +358,7 @@ export function change(k, v, s) {
                             s.tomada === true)),
                 "Modo inválido",
             );
-            return native("/usr/bin/sudo", "-n", pm, "-c", s.chave, String(v));
+            return privileged(pm, "-c", s.chave, String(v));
         }
         if (so === "linux") {
             check(
