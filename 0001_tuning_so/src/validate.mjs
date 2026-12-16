@@ -16,7 +16,35 @@ import { ask, configure } from "./claude.mjs";
 import { apiCredentials, goURL, providerSource } from "./provider.mjs";
 import { teamEvidence } from "./evidence.mjs";
 const root = join(import.meta.dirname, "..");
-function exec(bin, args, opts = {}) {
+
+function suiteFailure(r) {
+    if (r.error?.code === "ETIMEDOUT") return "Tempo limite de 240 segundos.";
+    if (r.error?.code === "ENOBUFS")
+        return "Saída maior que o limite do validador.";
+    // Extraia apenas números do TAP. Erros brutos podem conter segredos ou caminhos pessoais.
+    const tap = r.stdout ?? "";
+    const failed = tap.match(/^# fail ([1-9]\d*)\s*$/m)?.[1];
+    if (!failed)
+        return (
+            "Processo encerrado · " +
+            (r.error?.code ?? r.signal ?? r.status) +
+            "."
+        );
+    const lines = [
+        ...tap.matchAll(
+            /^[ \t]*location: [^\r\n]*tuning\.test\.mjs:(\d+):\d+/gm,
+        ),
+    ]
+        .slice(0, 5)
+        .map((m) => m[1]);
+    const summary = "Testes com falha · " + failed + ".";
+    if (!lines.length) return summary;
+    return (
+        summary + " Linhas em tests/tuning.test.mjs · " + lines.join(", ") + "."
+    );
+}
+
+function exec(bin, args) {
     const localEnv = { ...process.env };
     for (const k of Object.keys(localEnv))
         if (/^OPENCODE_|^ANTHROPIC_|^CLAUDE_CODE_OAUTH_TOKEN$/i.test(k))
@@ -28,13 +56,19 @@ function exec(bin, args, opts = {}) {
         timeout: 240000,
         windowsHide: true,
         maxBuffer: 8 * 1024 * 1024,
-        ...opts,
     });
+    if (bin === process.execPath && (r.status !== 0 || r.error)) {
+        throw Error(
+            "Falha na suíte local com Node " +
+                process.version +
+                ". " +
+                suiteFailure(r) +
+                " Para ver os detalhes, execute node --test tests/tuning.test.mjs.",
+        );
+    }
     check(
-        r.status === 0,
-        "Falhou " +
-            (bin === process.execPath ? "Node.js" : bin) +
-            ". Confira instalação, versão, tempo limite e autenticação.",
+        r.status === 0 && !r.error,
+        "Falhou " + bin + " --version. Confira a instalação e o PATH.",
     );
     return r.stdout;
 }
@@ -93,7 +127,11 @@ function main() {
                 " · " +
                 (cfg.model || "modelo do cliente"),
         );
-        exec(process.execPath, ["--test", "tests/tuning.test.mjs"]);
+        exec(process.execPath, [
+            "--test",
+            "--test-reporter=tap",
+            "tests/tuning.test.mjs",
+        ]);
         record("Suíte local concluída");
         if (v.team)
             record(

@@ -414,20 +414,26 @@ test("SSH e rede fora da lista de aplicação e rollback", async () => {
     }
 });
 test("Console SSH bloqueia escrita, mesmo com --local", () => {
-    for (const args of [
-        ["apply", "--local", "--deep"],
-        ["rollback", "20000101T120000Z-a1b2c3d4"],
-    ]) {
-        const r = spawnSync(
-            process.execPath,
-            [join(import.meta.dirname, "../src/tuning.mjs"), ...args],
-            {
-                encoding: "utf8",
-                env: { ...process.env, SSH_CONNECTION: "teste" },
-            },
-        );
-        assert.equal(r.status, 1);
-        assert.match(r.stderr, /SSH/);
+    for (const key of ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]) {
+        for (const args of [
+            ["apply", "--local", "--deep"],
+            ["rollback", "20000101T120000Z-a1b2c3d4"],
+        ]) {
+            const r = spawnSync(
+                process.execPath,
+                [join(import.meta.dirname, "../src/tuning.mjs"), ...args],
+                {
+                    encoding: "utf8",
+                    env: {
+                        ...process.env,
+                        ...simulatedConsole,
+                        [key]: "teste",
+                    },
+                },
+            );
+            assert.equal(r.status, 1);
+            assert.match(r.stderr, /SSH/, key);
+        }
     }
 });
 test("Lista fechada de sysctls de memória e CPU", async () => {
@@ -885,8 +891,11 @@ test("MCP rejeita argumentos fora do esquema e IDs vazios", () => {
     assert.equal(events(r.stdout).filter((e) => e.error).length, 5);
 });
 
+// Apenas os processos que usam system.mjs simulado representam um console local.
+// A sessão real pode vir de SSH ou do terminal integrado do VS Code.
+const simulatedConsole = { SSH_CONNECTION: "", SSH_CLIENT: "", SSH_TTY: "" };
 function simulatedHost(t) {
-    const { cwd, cli } = fixture(t);
+    const { cwd, cli } = fixture(t, simulatedConsole);
     const read = (p) => readFileSync(join(cwd, p), "utf8");
     const write = (p, s) => writeFileSync(join(cwd, p), s);
     write("mock.json", JSON.stringify(win));
@@ -2063,6 +2072,7 @@ test("validate sem ID isola os terminais, aceita ID explícito e não muda a ref
             env: {
                 ...process.env,
                 TUNING_NO_REBOOT: "1",
+                ...simulatedConsole,
                 TMUX_PANE: "",
                 ITERM_SESSION_ID: "",
                 TERM_SESSION_ID: "",
@@ -2631,5 +2641,52 @@ test("Equipe · entregas automáticas devem coincidir com os turnos de cada cole
         const [l, p] = structuredClone([leader, peers]);
         change(l, p);
         assert.throws(() => checkTeam(l, p, "windows"), /Faltam/);
+    }
+});
+
+test("validate.mjs · falha na suíte indica a linha sem expor a saída bruta nem chamar o modelo", (t) => {
+    const { cwd, cli } = fixture(t);
+    assert.equal(cli("setup").status, 0);
+    mkdirSync(join(cwd, "tests"));
+    writeFileSync(
+        join(cwd, "tests/tuning.test.mjs"),
+        `import test from "node:test";
+test("nome-privado", () => {throw Error("detalhe-privado")});
+`,
+    );
+    writeFileSync(
+        join(cwd, "probe.mjs"),
+        `
+        import child from "node:child_process";
+        import {syncBuiltinESMExports} from "node:module";
+        const spawn = child.spawnSync;
+        child.spawnSync=(bin,args,opts)=>{
+            if (bin === process.execPath && args[0] === "--test") return spawn(bin,args,opts);
+            if (["git","claude"].includes(bin) && args.join(" ") === "--version") return {status:0,stdout:"teste"};
+            throw Error("execução inesperada");
+        };
+        syncBuiltinESMExports();
+        await import("./src/validate.mjs");
+    `,
+    );
+    const env = { ...process.env, SSH_CONNECTION: "teste" };
+    delete env.NODE_TEST_CONTEXT;
+    const r = spawnSync(process.execPath, ["probe.mjs", "--live"], {
+        cwd,
+        encoding: "utf8",
+        env,
+    });
+    assert.equal(r.status, 1);
+    const folder = join(cwd, ".runs", readdirSync(join(cwd, ".runs"))[0]);
+    for (const output of [
+        r.stdout,
+        readFileSync(join(folder, "VALIDACAO.md"), "utf8"),
+    ]) {
+        assert.match(
+            output,
+            /Testes com falha · 1\. Linhas em tests\/tuning\.test\.mjs · 2\./,
+        );
+        assert.match(output, /node --test tests\/tuning\.test\.mjs/);
+        assert.doesNotMatch(output, /nome-privado|detalhe-privado|Teste 1\/2/);
     }
 });

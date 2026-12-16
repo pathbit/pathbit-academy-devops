@@ -106,6 +106,10 @@ node src/validate.mjs
 
 O script verifica as versões das ferramentas, compara o perfil do Claude Code com a configuração esperada e executa a suíte local em ambientes de teste. Sem opções, dispensa chamadas a modelos e preserva os parâmetros do sistema. Procure `Suíte local concluída` e confira o caminho de `VALIDACAO.md`. Se aparecer `Validação incompleta`, corrija a falha e repita o teste antes de continuar.
 
+**Usando SSH ou VS Code Remote SSH?** Você pode executar esta validação no terminal remoto. Os testes de aplicação e reversão usam arquivos temporários e simulam um console local. A proteção da máquina continua ativa. Use `plan` e `audit` remotamente e execute `apply` e `rollback` no console local.
+
+Se a suíte falhar, confira as linhas indicadas em `VALIDACAO.md` e rode `node --test tests/tuning.test.mjs` na pasta do laboratório. A mensagem “Falhou Node.js” das versões anteriores também aparecia quando um teste falhava com uma versão compatível. O teste com o modelo só começa após a aprovação da suíte local.
+
 **Quer testar também o Claude Code com a conta escolhida?** Na etapa 2A, use `node src/validate.mjs --live` no lugar do teste local. Ele já inclui a suíte local. Depois, envia um exemplo sintético ao modelo e exige evidência de diagnóstico MCP, revisão de rollback e validação da decisão. Por último, executa o workflow com dois revisores. Confira os resultados em `VALIDACAO.md`. A chamada consome cota, preserva os parâmetros do computador e dispensa uma carga real. A sessão interativa `teams` tem verificação própria.
 
 ### 3. Simule o tuning
