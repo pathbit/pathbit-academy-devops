@@ -20,16 +20,18 @@ import {
 } from "./provider.mjs";
 import { check } from "./system.mjs";
 
-const usage = `node src/tuning.mjs config --opencode
-node src/tuning.mjs config --url URL --models "A,B,C,D" [--token]
-node src/tuning.mjs config --key | --token | --models "A,B" | --no-reboot 1
+const usage = `node src/tuning.mjs config --opencode (--apikey | --token)
+node src/tuning.mjs config --url URL --models "A,B,C,D" (--apikey | --token)
+node src/tuning.mjs config --apikey | --token
+node src/tuning.mjs config --models "A,B" | --no-reboot 1
 node src/tuning.mjs config --from-env
+Escolha --apikey para ANTHROPIC_API_KEY ou --token para ANTHROPIC_AUTH_TOKEN.
 A credencial é lida sem eco. Não passe chaves como argumento.
 Informe os modelos do mais inteligente ao menos inteligente.`;
 
 function options(args) {
     const flags = {};
-    for (const name of ["opencode", "key", "token", "from-env", "help"])
+    for (const name of ["opencode", "apikey", "token", "from-env", "help"])
         flags[name] = { type: "boolean" };
     for (const name of ["url", "models", "no-reboot"])
         flags[name] = { type: "string" };
@@ -41,9 +43,13 @@ function options(args) {
     }
     const { values: v, tokens } = parsed;
     check(
+        !(v.apikey && v.token) &&
+            (!(v.opencode || v.url) || v.apikey || v.token),
+        "Escolha apenas uma opção de credencial, --apikey ou --token.",
+    );
+    check(
         tokens.length === Object.keys(v).length &&
             !(v.opencode && v.url !== undefined) &&
-            !(v.key && v.token) &&
             (!v["from-env"] || Object.keys(v).length === 1) &&
             (v["no-reboot"] === undefined ||
                 ["0", "1"].includes(v["no-reboot"])) &&
@@ -141,14 +147,14 @@ export async function updateConfig(args) {
         check(["0", "1"].includes(reboot), "TUNING_NO_REBOOT aceita 0 ou 1.");
         patch.TUNING_NO_REBOOT = reboot;
     }
-    if (imported || v.opencode || v.url || v.key || v.token || v.models) {
+    const rotate = !!(imported || v.apikey || v.token);
+    if (rotate || v.models) {
         const url = imported
             ? imported.ANTHROPIC_BASE_URL
             : v.opencode
               ? goURL
               : v.url || current.ANTHROPIC_BASE_URL;
         const { base, opencode } = apiEndpoint(url);
-        const rotate = !!(imported || v.opencode || v.url || v.key || v.token);
         if (rotate) patch.ANTHROPIC_BASE_URL = base;
         if (opencode) {
             check(!v.models, "O OpenCode utiliza os modelos do preset.");

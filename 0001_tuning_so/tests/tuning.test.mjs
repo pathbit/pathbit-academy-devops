@@ -1383,12 +1383,18 @@ test("Guias separam criação, configuração, validação e inferência", () =>
         const init = guide.indexOf(
             "node src/tuning.mjs init\nnode src/tuning.mjs doctor --local\nnode src/validate.mjs",
         );
-        const config = guide.indexOf("node src/tuning.mjs config --opencode");
+        const config = guide.indexOf(
+            "node src/tuning.mjs config --opencode --apikey",
+        );
         assert.ok(
             setup >= 0 && setup < config && config < keys && keys < init,
             f,
         );
-        assert.ok(guide.slice(config, init).includes("config --from-env"), f);
+        for (const option of ["--apikey", "--token", "--from-env"])
+            assert.ok(
+                guide.slice(config, init).includes("config " + option),
+                f,
+            );
         assert.ok(guide.slice(setup, init).includes("TUNING_NO_REBOOT=1"));
         assert.doesNotMatch(
             guide.slice(0, init).replaceAll("plan --local", "simulação local"),
@@ -1473,16 +1479,20 @@ test("config recusa argumentos secretos, entradas ambíguas e troca de destino s
         "ANTHROPIC_BASE_URL=https://example.org\nANTHROPIC_API_KEY=anterior\nANTHROPIC_MODELS=modelo\n";
     writeFileSync(file, data, { mode: 0o600 });
     for (const opts of [
-        ["--key=nao-imprimir"],
-        ["--key", "nao-imprimir"],
-        ["--key", "--token"],
+        ["--apikey=nao-imprimir"],
+        ["--apikey", "nao-imprimir"],
+        ["--token=nao-imprimir"],
+        ["--token", "nao-imprimir"],
+        ["--apikey", "--token"],
         ["--no-reboot", "yes"],
         ["--no-reboot", "0", "--no-reboot", "1"],
         ["--url", "https://new.example.org", "--models", "X"],
         ["--opencode"],
         ["--from-env"],
         ["--models", "a,,b"],
-        ["--url", "http://example.org"],
+        ["--url", "https://new.example.org", "--models", "X", "--token"],
+        ["--opencode", "--apikey"],
+        ["--url", "http://example.org", "--apikey"],
     ]) {
         const r = cli("config", ...opts);
         assert.equal(r.status, 1);
@@ -1495,4 +1505,138 @@ test("config recusa argumentos secretos, entradas ambíguas e troca de destino s
     assert.equal(readFileSync(file, "utf8"), duplicate);
     linkSync(file, join(cwd, "copia-env"));
     assert.equal(cli("config", "--no-reboot", "1").status, 1);
+});
+
+test("config alterna --apikey e --token sem eco e conserva o destino e os modelos", (t) => {
+    const { cwd, cli } = fixture(t);
+    const file = join(cwd, ".claude", "provider.local.env");
+    // Simula o terminal apenas no processo de teste. A entrada vem do pipe.
+    writeFileSync(
+        join(cwd, "tty.mjs"),
+        "process.stdin.isTTY = process.stderr.isTTY = true;",
+    );
+    const configure = (value, ...args) => {
+        const r = spawnSync(
+            process.execPath,
+            ["--import", "./tty.mjs", "src/tuning.mjs", "configure", ...args],
+            {
+                cwd,
+                encoding: "utf8",
+                input: value + "\n",
+                timeout: 10000,
+            },
+        );
+        assert.equal(r.status, 0, r.stderr);
+        assert.ok(!(r.stdout + r.stderr).includes(value));
+        return { ...parseEnv(readFileSync(file, "utf8")) };
+    };
+    const url = "https://gateway.example.org/anthropic";
+    const key = configure(
+        "chave#teste",
+        "--url",
+        url,
+        "--models",
+        "A,B",
+        "--apikey",
+    );
+    assert.equal(key.ANTHROPIC_BASE_URL, url);
+    assert.equal(key.ANTHROPIC_MODELS, "A,B");
+    assert.equal(key.ANTHROPIC_API_KEY, "chave#teste");
+    assert.equal(key.ANTHROPIC_AUTH_TOKEN, "");
+    const token = configure("token$teste", "--token");
+    assert.deepEqual(token, {
+        ...key,
+        ANTHROPIC_API_KEY: "",
+        ANTHROPIC_AUTH_TOKEN: "token$teste",
+    });
+    assert.deepEqual(configure("chave#teste", "--apikey"), key);
+    const go = configure("teste-go", "--opencode", "--token");
+    assert.equal(go.ANTHROPIC_BASE_URL, goURL);
+    assert.equal(go.ANTHROPIC_API_KEY, "");
+    assert.equal(go.ANTHROPIC_AUTH_TOKEN, "teste-go");
+    assert.deepEqual(configure("teste-go", "--opencode", "--apikey"), {
+        ...go,
+        ANTHROPIC_API_KEY: "teste-go",
+        ANTHROPIC_AUTH_TOKEN: "",
+    });
+    for (const opts of [
+        ["--token", "--apikey"],
+        ["--opencode"],
+        ["--url", url],
+    ]) {
+        const invalid = cli("config", ...opts);
+        assert.equal(invalid.status, 1);
+        assert.match(invalid.stderr, /apenas uma opção/);
+    }
+});
+
+test("config grava o perfil e o lançador relê a credencial do arquivo a cada execução", (t) => {
+    const { cwd, cli } = fixture(t, {
+        ...external,
+        ANTHROPIC_AUTH_TOKEN: "terminal",
+    });
+    cpSync(join(import.meta.dirname, "../CLAUDE.md"), join(cwd, "CLAUDE.md"));
+    const local = {
+        ANTHROPIC_BASE_URL: "https://api.example.org",
+        ANTHROPIC_MODELS: "maior,menor",
+    };
+    const launch = (credential) => {
+        const result = spawnSync(
+            process.execPath,
+            ["src/tuning.mjs", "config", "--from-env"],
+            {
+                cwd,
+                encoding: "utf8",
+                env: {
+                    ...process.env,
+                    TUNING_NO_REBOOT: "1",
+                    ...local,
+                    ANTHROPIC_API_KEY: "",
+                    ANTHROPIC_AUTH_TOKEN: "",
+                    ...credential,
+                },
+            },
+        );
+        assert.equal(result.status, 0, result.stderr);
+    };
+    const checkLaunch = (credential) => {
+        const testRun = spawnSync(
+            process.execPath,
+            [
+                "--input-type=module",
+                "-e",
+                `
+            import assert from "node:assert/strict";
+            import {configure, request} from "./src/claude.mjs";
+            const options = {mode:"teams"};
+            const config = configure(options);
+            const {env, args} = request({so:"linux"}, [], config, options, ".");
+            assert.equal(env.ANTHROPIC_BASE_URL, "https://api.example.org");
+            assert.equal(env.ANTHROPIC_MODEL, "maior");
+            const expected = JSON.parse(process.env.TEST_EXPECTED);
+            for (const k of ["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN"])
+                assert.equal(env[k], expected[k]);
+            assert.ok(!JSON.stringify(args).includes(Object.values(expected)[0]));
+        `,
+            ],
+            {
+                cwd,
+                encoding: "utf8",
+                env: {
+                    ...process.env,
+                    ...external,
+                    ANTHROPIC_AUTH_TOKEN: "terminal",
+                    TEST_EXPECTED: JSON.stringify(credential),
+                },
+            },
+        );
+        assert.equal(testRun.status, 0, testRun.stderr);
+    };
+    const key = { ANTHROPIC_API_KEY: "chave-do-arquivo" };
+    launch(key);
+    assert.equal(cli("init").status, 0);
+    checkLaunch(key);
+    const token = { ANTHROPIC_AUTH_TOKEN: "token-do-arquivo" };
+    launch(token);
+    checkLaunch(token);
 });

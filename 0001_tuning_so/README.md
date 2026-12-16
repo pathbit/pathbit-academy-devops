@@ -63,33 +63,41 @@ O valor padrão `TUNING_NO_REBOOT=1` bloqueia tanto a pergunta quanto o reiníci
 
 #### API externa opcional
 
-Os comandos abaixo funcionam no **PowerShell do Windows, Bash do Linux e Zsh do macOS**. O Node.js atualiza `.claude/provider.local.env` na pasta do artigo. Você pode repetir o comando para trocar valores sem abrir um editor.
+Os comandos abaixo funcionam no **PowerShell do Windows, Bash do Linux e Zsh do macOS**. Os comandos `config` e `configure` são equivalentes. Ambos atualizam `.claude/provider.local.env` na pasta do artigo. Depois, rode `init` para preparar o perfil do Claude Code. A cada execução com API, o lançador relê a credencial desse arquivo. Você pode fechar o terminal e continuar em outra sessão sem exportar a chave ou o token.
 
 **Exemplo com [OpenCode Go](https://opencode.ai/docs/console/go/)**
 
 Usamos esse serviço como exemplo para controlar o custo das consultas. Confira o plano e a política de dados antes de enviar informações da máquina. Para configurar a URL e selecionar automaticamente os modelos do OpenCode Go, execute uma vez por clone.
 
 ```sh
-node src/tuning.mjs config --opencode
+node src/tuning.mjs config --opencode --apikey
 ```
 
 Confira o domínio exibido, cole a chave e pressione **Enter**. É normal que nenhum caractere apareça. Use **Ctrl+C** para cancelar. A chave fica fora do comando e do histórico do shell.
 
 **Exemplo com outra API compatível com Messages da Anthropic**
 
-Substitua a URL e os IDs abaixo. Liste de um a quatro modelos, do mais inteligente ao menos inteligente. Execute apenas o exemplo do provedor escolhido.
+Substitua a URL e os IDs abaixo. Liste de um a quatro modelos, do mais inteligente ao menos inteligente. Escolha **uma** das duas opções de autenticação oferecidas pelo provedor. O terminal pede o valor em seguida.
+
+**Chave de API** — `--apikey` grava `ANTHROPIC_API_KEY` e limpa `ANTHROPIC_AUTH_TOKEN`.
+
+```sh
+node src/tuning.mjs config --url "https://gateway.example.org/anthropic" --models "A,B,C,D" --apikey
+```
+
+**Token Bearer** — `--token` grava `ANTHROPIC_AUTH_TOKEN` e limpa `ANTHROPIC_API_KEY`. Cole o token sem o prefixo `Bearer`.
 
 ```sh
 node src/tuning.mjs config --url "https://gateway.example.org/anthropic" --models "A,B,C,D" --token
 ```
 
-Com `--token`, cole o token sem o prefixo `Bearer`. Para usar `x-api-key`, omita `--token` e cole a chave quando solicitado. Ao informar uma URL, o comando pede uma nova credencial e limpa o campo da outra forma de autenticação.
+Ao usar `--opencode` ou `--url`, informe exatamente uma opção de credencial, `--apikey` ou `--token`. Se você passar as duas ou omitir ambas, o comando encerra sem alterar o arquivo. Ao informar uma URL, o comando pede uma nova credencial.
 
 #### Como atualizar só o que mudou
 
 | O que você quer fazer | Comando |
 | --- | --- |
-| Substituir a chave e limpar o token | `node src/tuning.mjs config --key` |
+| Substituir a chave e limpar o token | `node src/tuning.mjs config --apikey` |
 | Substituir o token e limpar a chave | `node src/tuning.mjs config --token` |
 | Trocar os modelos de uma API genérica e manter a credencial | `node src/tuning.mjs config --models "A,B"` |
 | Bloquear o reinício | `node src/tuning.mjs config --no-reboot 1` |

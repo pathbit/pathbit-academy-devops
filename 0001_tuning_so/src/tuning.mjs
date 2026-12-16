@@ -42,7 +42,7 @@ const host = createHash("sha256")
     .update(hostname() + "|" + so + "|" + root)
     .digest("hex");
 const describe =
-    "node src/tuning.mjs setup|config|init|doctor|audit|plan|apply|teams|workflow|session|verify ID|rollback ID [--deep] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
+    "node src/tuning.mjs setup|config|configure|init|doctor|audit|plan|apply|teams|workflow|session|verify ID|rollback ID [--deep] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
 function parse() {
     const argspec = {};
     for (const k of ["deep", "local", "quiet", "performance", "solo", "help"])
@@ -340,7 +340,7 @@ async function main() {
         so && Number(process.versions.node.split(".")[0]) >= 24,
         "Use Node.js 24+ em Linux, macOS ou Windows.",
     );
-    if (process.argv[2] === "config") {
+    if (["config", "configure"].includes(process.argv[2])) {
         const { updateConfig } = await import("./config.mjs");
         return updateConfig(process.argv.slice(3));
     }
