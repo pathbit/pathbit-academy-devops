@@ -1,0 +1,1000 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import {
+    options,
+    decision,
+    valid,
+    context,
+    apply,
+    restore,
+    budget,
+} from "../src/policy.mjs";
+import { request, config, models, skills } from "../src/claude.mjs";
+import { balanced, fast, saver, cpuIndex } from "../src/system.mjs";
+const linux = {
+    so: "linux",
+    cpu_pct: 76,
+    cpu_logicas: 12,
+    tomada: true,
+    ram_mib: 16384,
+    disponivel_mib: 8192,
+    energia: "balanced",
+    perfis: ["power-saver", "balanced", "performance"],
+    swap_mib: 500,
+    swap_total_mib: 2048,
+    swappiness: 60,
+    comprimida: false,
+    isolado: false,
+    psi_cpu: 8,
+    psi_ram: 1,
+    psi_io: 3,
+    suja_mib: 80,
+    dirty_bg: 10,
+    dirty_ratio: 20,
+    dirty_bytes: 0,
+    autogrupo: 0,
+    cache_vfs: 120,
+    vfs_denom: 100,
+    swap_in_pag_s: 12,
+    swap_out_pag_s: 4,
+    mapas: 65530,
+    backlog: 128,
+};
+const mac = {
+    ...linux,
+    so: "macos",
+    pressao_vm: 1,
+    energia: 1,
+    chave: "powermode",
+    maxfiles: 100000,
+    arquivos_abertos: 90000,
+    maxfiles_proc: 50000,
+};
+const win = {
+    ...linux,
+    so: "windows",
+    energia: balanced,
+    perfis: [balanced, fast, saver],
+    commit_mib: 5000,
+    limite_commit_mib: 16000,
+    cpu_max_ac: 95,
+    tcp_janela: "Restricted",
+};
+const deep = { deep: true, backlog: 512, maps: 262144 };
+function mock(s, fail) {
+    const state = { ...s },
+        events = [];
+    let journal;
+    const io = {
+        measure: async () => ({ ...state }),
+        save: (rows) => {
+            journal = structuredClone(rows);
+        },
+        change(k, v) {
+            assert.ok(journal[k]);
+            events.push(k);
+            if (k === fail) throw Error("falha simulada");
+            state[k] = v;
+        },
+    };
+    return { io, state, events, rows: () => journal };
+}
+test("Linux · limites", () =>
+    assert.deepEqual(options(linux, deep), {
+        autogrupo: 1,
+        dirty_bg: 8,
+        cache_vfs: 110,
+        swappiness: 50,
+        mapas: 262144,
+    }));
+test("Linux · bloqueios", () => {
+    for (const delta of [
+        { isolado: true },
+        { tomada: false },
+        { tomada: null },
+        { disponivel_mib: 100 },
+        { psi_ram: 11 },
+    ])
+        assert.deepEqual(options({ ...linux, ...delta }, deep), {});
+});
+test("Linux · writeback em bytes preservado", () =>
+    assert.equal(
+        options({ ...linux, dirty_bytes: 100 }, deep).dirty_bg,
+        undefined,
+    ));
+test("Linux · escala VFS", () =>
+    assert.equal(
+        options({ ...linux, vfs_denom: 200 }, deep).cache_vfs,
+        undefined,
+    ));
+test("Swap · sem leituras", () =>
+    assert.equal(
+        options({ ...linux, swap_in_pag_s: 0 }, deep).swappiness,
+        undefined,
+    ));
+test("Swap · zram", () => {
+    const a = options(
+        { ...linux, somente_zram: true, page_cluster: 3, comprimida: true },
+        deep,
+    );
+    assert.equal(a.page_cluster, 0);
+    assert.equal(a.swappiness, undefined);
+});
+test("Swap · zswap não admite alvo manual", () =>
+    assert.deepEqual(
+        options({ ...linux, comprimida: true }, { swappiness: 50 }),
+        {},
+    ));
+test("Swap · passo limitado", () =>
+    assert.deepEqual(options(linux, { swappiness: 10 }), {}));
+test("Filtro isolado", () =>
+    assert.deepEqual(options(linux, { ...deep, only: "cache_vfs" }), {
+        cache_vfs: 110,
+    }));
+test("macOS · teto e tomada", () =>
+    assert.deepEqual(options(mac, deep), {
+        maxfiles: 125000,
+        energia: 0,
+    }));
+test("macOS · pressão", () =>
+    assert.deepEqual(options({ ...mac, pressao_vm: 2 }, deep), {}));
+test("Windows · teto no plano atual", () =>
+    assert.deepEqual(
+        options(win, { deep: true, performance: true, only: "cpu_max_ac" }),
+        { cpu_max_ac: 100 },
+    ));
+test("Windows · sem escrita dupla", () =>
+    assert.deepEqual(options(win, { deep: true, performance: true }), {
+        energia: fast,
+    }));
+test("Windows · TCP excluído", () =>
+    assert.deepEqual(options(win, { deep: true, tcpNormal: true }), {}));
+test("Windows · compressão", () =>
+    assert.deepEqual(
+        options(
+            {
+                ...win,
+                compressao: false,
+                commit_mib: 15000,
+                cpu_pct: 25,
+                paginas_lidas_s: 2,
+            },
+            deep,
+        ),
+        { compressao: true },
+    ));
+test("Windows · parsing de powercfg", () =>
+    assert.equal(
+        cpuIndex("0x00000000 0x00000064 0x00000001 0x0000005f 0x00000032"),
+        95,
+    ));
+test("Windows · plano trocado", () =>
+    assert.throws(() =>
+        context(win, "cpu_max_ac", { antes: 95, alvo: 100, plano: fast }),
+    ));
+test("JSON · trabalha só com os IDs elegíveis", () =>
+    assert.deepEqual(
+        decision(
+            '{"aplicar":["dirty_bg"],"motivo":"ajuste"}',
+            options(linux, deep),
+        ).plano,
+        { dirty_bg: 8 },
+    ));
+test("JSON · rejeita chaves repetidas e texto livre", () => {
+    for (const entry of [
+        "ls",
+        "{}",
+        '{"aplicar":[],"aplicar":[],"motivo":"memoria"}',
+        '{"aplicar":["reboot"],"motivo":"ajuste"}',
+        '{"aplicar":["__proto__"],"motivo":"ajuste"}',
+        '{"aplicar":["energia","energia"],"motivo":"cpu"}',
+        '{"aplicar":[],"motivo":"cpu"}',
+        '{"aplicar":[],"motivo":"memoria","cmd":"x"}',
+    ])
+        assert.throws(() => decision(entry, { energia: 0 }));
+});
+test("Diário adulterado", () => {
+    for (const [key, x, y] of [
+        ["dirty_bg", 10, 0],
+        ["mapas", 65536, 99999999],
+        ["swappiness", 999, 55],
+        ["kernel.panic", 0, 1],
+    ])
+        assert.equal(valid("linux", key, { antes: x, alvo: y }), false);
+});
+for (const [s, o] of [
+    [linux, deep],
+    [win, { ...deep, tcpNormal: true, performance: true }],
+    [mac, deep],
+]) {
+    test("Gravação e rollback inverso idempotente · " + s.so, async () => {
+        const m = mock(s),
+            plan = options(s, o);
+        await apply(s, plan, o, m.io);
+        assert.deepEqual(m.state, { ...s, ...plan });
+        assert.deepEqual(await restore(m.rows(), m.io), []);
+        await restore(m.rows(), m.io);
+        assert.deepEqual(m.state, s);
+        assert.deepEqual(m.events, [
+            ...Object.keys(plan),
+            ...Object.keys(plan).reverse(),
+        ]);
+    });
+}
+test("Falha na segunda alteração", async () => {
+    const m = mock(linux, "dirty_bg");
+    await assert.rejects(apply(linux, options(linux, deep), deep, m.io));
+    assert.deepEqual(await restore(m.rows(), m.io), []);
+    assert.deepEqual(m.state, linux);
+});
+test("Preservar valor de terceiro", async () => {
+    const m = mock(linux);
+    await apply(linux, { dirty_bg: 8 }, deep, m.io);
+    m.state.dirty_bg = 7;
+    assert.deepEqual(await restore(m.rows(), m.io), ["dirty_bg"]);
+    assert.equal(m.state.dirty_bg, 7);
+});
+test("Releitura antes de gravar", async () => {
+    const m = mock(linux);
+    m.state.swap_in_pag_s = 0;
+    await assert.rejects(apply(linux, { swappiness: 50 }, deep, m.io));
+    assert.deepEqual(m.events, []);
+});
+test("Orçamento de jobs e memória", () => {
+    const s = { ...linux, swap_out_pag_s: 0 };
+    const b = budget(s, 1536, { CARGO_BUILD_JOBS: "3" });
+    assert.equal(b.tarefas, 4);
+    assert.equal(b.env.GOMEMLIMIT, "4608MiB");
+    assert.equal(b.env.CARGO_BUILD_JOBS, undefined);
+    assert.equal(budget(linux, 1536, {}).tarefas, 2);
+});
+test("Perfis OpenCode sem chave persistente", () => {
+    for (const model of models) {
+        const settings = config("go", model);
+        assert.equal(settings.env.ANTHROPIC_MODEL, model);
+        assert.equal(settings.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS, "1");
+        assert.ok(!JSON.stringify(settings).includes("AUTH_TOKEN"));
+    }
+});
+test("Assinatura própria não herda gateway", () => {
+    const { env, args } = request(
+        linux,
+        {},
+        { provider: "claude", settings: config("claude") },
+        { mode: "plan" },
+        ".",
+        {
+            ANTHROPIC_AUTH_TOKEN: "x",
+            OPENCODE_API_KEY: "x",
+            ANTHROPIC_BASE_URL: "x",
+        },
+    );
+    assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined);
+    assert.equal(env.ANTHROPIC_BASE_URL, undefined);
+    assert.ok(!args.includes("--bare"));
+});
+test("Go · credencial só no processo", () => {
+    const { env, args, input } = request(
+        linux,
+        {},
+        { provider: "go", model: models[0], settings: config() },
+        { mode: "plan" },
+        ".",
+        { OPENCODE_API_KEY: "token-de-teste" },
+    );
+    assert.equal(env.ANTHROPIC_AUTH_TOKEN, "token-de-teste");
+    assert.ok(!JSON.stringify(args).includes("token-de-teste"));
+    assert.ok(args.includes("--strict-mcp-config"));
+    assert.ok(input.startsWith("/goal"));
+    assert.equal(args[args.indexOf("--tools") + 1], "Agent");
+});
+test("Teams é interativo", () => {
+    const { args } = request(
+        mac,
+        {},
+        { provider: "claude", settings: config("claude") },
+        { mode: "teams" },
+        ".",
+        {},
+    );
+    assert.ok(!args.includes("-p"));
+    assert.ok(args.includes("/tuning"));
+    const prompt = args[args.indexOf("--append-system-prompt") + 1];
+    assert.match(prompt, /sem_evidencia/);
+    const interactive = readFileSync(
+        join(import.meta.dirname, "../.claude/skills/tuning/SKILL.md"),
+        "utf8",
+    );
+    assert.match(interactive, /os-cpu/);
+    assert.match(interactive, /os-retorno/);
+    assert.match(interactive, /SendMessage/);
+    assert.doesNotMatch(skills("windows"), /SendMessage/);
+    assert.ok(args.includes("dontAsk"));
+});
+test("Bypass somente sem ferramentas", () => {
+    const { args } = request(
+        mac,
+        {},
+        { provider: "go", model: models[0], settings: config() },
+        { mode: "plan", solo: true },
+        ".",
+        { OPENCODE_API_KEY: "dummy" },
+    );
+    assert.equal(args[args.indexOf("--tools") + 1], "");
+    assert.ok(args.includes("bypassPermissions"));
+    assert.ok(!args.includes("--mcp-config"));
+});
+test("Despacho das três skills", () => {
+    for (const key of ["linux", "windows", "macos"])
+        assert.ok(
+            skills(key)
+                .toLowerCase()
+                .includes("análise " + key),
+        );
+    assert.throws(() => skills("../"));
+});
+test("MCP · catálogo fechado e rejeição de comandos", () => {
+    const result = spawnSync(
+        process.execPath,
+        [join(import.meta.dirname, "../src/bridge.mjs")],
+        {
+            env: { ...process.env, TUNING_SAMPLE: '{"candidatos":{}}' },
+            input: '{"id":1,"method":"tools/list"}\n{"id":2,"method":"tools/call","params":{"name":"reboot"}}\n',
+            encoding: "utf8",
+        },
+    );
+    const [items, invalid] = result.stdout
+        .trim()
+        .split("\n")
+        .map((x) => JSON.parse(x));
+    assert.deepEqual(
+        items.result.tools.map((t) => t.name),
+        ["diagnostico", "validar"],
+    );
+    assert.ok(
+        items.result.tools[1].inputSchema.properties.motivo.enum.includes(
+            "sem_evidencia",
+        ),
+    );
+    assert.ok(invalid.error);
+});
+test("Shell e PowerShell iniciam Node", () => {
+    for (const ext of ["sh", "ps1"])
+        assert.ok(
+            readFileSync(
+                join(import.meta.dirname, "../tuning." + ext),
+                "utf8",
+            ).includes("tuning.mjs"),
+        );
+});
+
+test("SSH e rede fora da lista de aplicação e rollback", async () => {
+    for (const s of [linux, mac, win]) {
+        for (const key of [
+            "backlog",
+            "tcp_janela",
+            "ssh",
+            "sshd",
+            "dns",
+            "firewall",
+            "~/.ssh/config",
+            "proxy",
+            "vpn",
+            "git",
+        ]) {
+            const entry =
+                key === "tcp_janela"
+                    ? { antes: "Restricted", alvo: "Normal" }
+                    : { antes: 128, alvo: 512 };
+            assert.equal(valid(s.so, key, entry), false);
+            assert.throws(() =>
+                decision(JSON.stringify({ aplicar: [key], motivo: "ajuste" }), {
+                    [key]: entry.alvo,
+                }),
+            );
+            const m = mock(s);
+            await assert.rejects(apply(s, { [key]: entry.alvo }, deep, m.io));
+            assert.deepEqual(await restore({ [key]: entry }, m.io), [key]);
+            assert.deepEqual(m.events, []);
+        }
+    }
+});
+test("Console SSH bloqueia escrita, mesmo com --local", () => {
+    for (const args of [
+        ["apply", "--local", "--deep"],
+        ["rollback", "20000101T120000Z-a1b2c3d4"],
+    ]) {
+        const r = spawnSync(
+            process.execPath,
+            [join(import.meta.dirname, "../src/tuning.mjs"), ...args],
+            {
+                encoding: "utf8",
+                env: { ...process.env, SSH_CONNECTION: "teste" },
+            },
+        );
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /SSH/);
+    }
+});
+test("Lista fechada de sysctls de memória e CPU", async () => {
+    const { sysctls } = await import("../src/system.mjs");
+    assert.deepEqual(
+        Object.values(sysctls).flatMap(Object.values).sort(),
+        [
+            "kern.maxfiles",
+            "kernel.sched_autogroup_enabled",
+            "vm.dirty_background_ratio",
+            "vm.max_map_count",
+            "vm.page-cluster",
+            "vm.swappiness",
+            "vm.vfs_cache_pressure",
+        ].sort(),
+    );
+});
+
+import { profile, workflowResult, teamTools } from "../src/claude.mjs";
+import { calls, events, checkTeam } from "../src/evidence.mjs";
+for (const p of ["go", "claude"]) {
+    test("Perfil publicado e limites de acesso · " + p, () => {
+        const s = profile(p);
+        assert.equal(s.disableWorkflows, false);
+        assert.equal(s.env.CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS, "2");
+        assert.equal(s.permissions.defaultMode, "dontAsk");
+        for (const t of [
+            ...teamTools,
+            "Workflow(tuning-review)",
+            "mcp__tuning__validar",
+            "mcp__tuning__diagnostico",
+        ])
+            assert.ok(s.permissions.allow.includes(t));
+        for (const tool of [
+            "Bash",
+            "Read",
+            "Write",
+            "Edit",
+            "PowerShell",
+            "WebFetch",
+        ])
+            assert.ok(s.permissions.deny.includes(tool));
+        assert.ok(!s.permissions.allow.includes("Workflow"));
+        assert.doesNotMatch(JSON.stringify(s), /API_KEY|AUTH_TOKEN|oc_sk_/);
+    });
+}
+test("Workflow usa somente a ferramenta nativa e dados agregados", () => {
+    const { args, input } = request(
+        win,
+        {},
+        { provider: "go", model: models[0], settings: profile("go") },
+        { mode: "workflow" },
+        ".",
+        { OPENCODE_API_KEY: "fake" },
+    );
+    assert.equal(args[args.indexOf("--tools") + 1], "Workflow");
+    assert.ok(
+        args.includes("--strict-mcp-config") && !args.includes("--mcp-config"),
+    );
+    assert.match(input, /^\/tuning-review /);
+    assert.ok(!input.includes("perfis"));
+    const code = readFileSync(
+        join(import.meta.dirname, "../.claude/workflows/tuning-review.js"),
+        "utf8",
+    );
+    assert.match(code, /^export const meta/);
+    assert.doesNotMatch(code, /\b(?:process|require|import|fetch|eval)\b/);
+});
+const wf = [
+    {
+        type: "system",
+        subtype: "init",
+        tools: ["Workflow"],
+        slash_commands: ["tuning-review"],
+    },
+    {
+        type: "system",
+        subtype: "task_started",
+        task_type: "local_workflow",
+        workflow_name: "tuning-review",
+        task_id: "w123",
+    },
+    {
+        type: "system",
+        subtype: "task_progress",
+        task_id: "w123",
+        workflow_progress: ["CPU e memória", "risco e reversão"].map(
+            (label, i) => ({
+                label,
+                state: "done",
+                type: "workflow_agent",
+                agentId: "a" + i,
+            }),
+        ),
+    },
+    {
+        type: "system",
+        subtype: "task_notification",
+        task_id: "w123",
+        status: "completed",
+    },
+    {
+        type: "result",
+        subtype: "success",
+        result: "concluído",
+        is_error: false,
+    },
+];
+const stream = (rows) => rows.map((e) => JSON.stringify(e)).join("\n");
+test("Workflow exige dois revisores e retorno sem escrita", () => {
+    const result = workflowResult(stream(wf));
+    assert.deepEqual(result.plano, {});
+    assert.equal(result.subagentes, 2);
+});
+test("Texto, tarefas divergentes, execução parcial e acesso negado não aprovam", () => {
+    for (const rows of [
+        [wf[4]],
+        wf.filter((_, i) => i !== 2),
+        wf.map((e) => (e.status ? { ...e, task_id: "outro" } : e)),
+        wf.map((e) => (e.status ? { ...e, status: "failed" } : e)),
+        [...wf, { ...wf[4], permission_denials: [{}] }],
+    ])
+        assert.throws(() => workflowResult(stream(rows)));
+    assert.throws(() => events("não é JSON"));
+});
+function pair(name, id, input = {}) {
+    return [
+        {
+            type: "assistant",
+            message: { content: [{ type: "tool_use", id, name, input }] },
+        },
+        {
+            type: "user",
+            message: { content: [{ type: "tool_result", tool_use_id: id }] },
+        },
+    ];
+}
+test("Deduplica eventos e ignora ferramenta sem confirmação", () => {
+    const [a, b] = pair("Agent", "a");
+    assert.equal(calls([a, a, b, b]).length, 1);
+    assert.equal(calls([a]).length, 0);
+    b.message.content[0].is_error = true;
+    assert.equal(calls([a, b]).length, 0);
+});
+test("Equipe precisa de mensagens nos dois sentidos e confirmação", () => {
+    const lead = [
+        ...pair("Skill", "s", { skill: "tuning-windows" }),
+        ...pair("mcp__tuning__diagnostico", "d"),
+        ...pair("mcp__tuning__validar", "v"),
+    ];
+    const peers = ["os-cpu", "os-retorno"].map((name, i) => {
+        const id = "a" + name + "-1234";
+        lead.push(
+            ...pair("Agent", name, {
+                name,
+                subagent_type: i ? "tuning-rollback" : "tuning-performance",
+            }),
+            ...pair("SendMessage", id, { to: id }),
+        );
+        return {
+            id,
+            events: [
+                ...pair("SendMessage", "a", { to: "team-lead" }),
+                ...pair("SendMessage", "b", { to: "team-lead" }),
+            ],
+        };
+    });
+    assert.match(checkTeam(lead, peers, "windows"), /os-cpu e os-retorno/);
+    assert.throws(() => checkTeam(lead, peers, "windows", "zz"));
+    assert.throws(() => checkTeam(lead, [], "windows"));
+    peers[0].events.pop();
+    assert.throws(() => checkTeam(lead, peers, "windows"));
+});
+
+import { assistedDecision } from "../src/evidence.mjs";
+import { journal, validateJournal, canRestart } from "../src/journal.mjs";
+import {
+    cpSync,
+    mkdtempSync,
+    mkdirSync,
+    writeFileSync,
+    rmSync,
+    linkSync,
+    existsSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+const answer = { aplicar: ["energia"], motivo: "cpu" },
+    choices = { energia: fast };
+const good = [
+    ...pair("mcp__tuning__diagnostico", "d"),
+    ...pair("Agent", "a", { subagent_type: "tuning-rollback" }),
+    ...pair("mcp__tuning__validar", "v", answer),
+    {
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        permission_denials: [],
+        subagent_stats: { completed: 1, failed: 0 },
+        result: JSON.stringify(answer),
+    },
+];
+test("Decisão assistida exige MCP e revisor concluído", () => {
+    assert.deepEqual(assistedDecision(good, choices).plano, choices);
+    for (let i = 0; i < good.length; i++)
+        assert.throws(() => assistedDecision(good.toSpliced(i, 1), choices));
+});
+test("Resposta vazia sem candidatos ainda exige validação", () => {
+    const a = { aplicar: [], motivo: "sem_evidencia" };
+    const rows = [
+        ...good.slice(0, 2),
+        ...pair("mcp__tuning__validar", "v", a),
+        { ...good.at(-1), result: JSON.stringify(a) },
+    ];
+    assert.deepEqual(assistedDecision(rows, {}).plano, {});
+    assert.throws(() => assistedDecision(rows, choices));
+});
+test("Bloqueia divergência, recusa, falha parcial e resultado duplicado", () => {
+    for (const diff of [
+        { result: '{"aplicar":[],"motivo":"memoria"}' },
+        { permission_denials: [{}] },
+        { is_error: true },
+        { subagent_stats: { completed: 1, failed: 1 } },
+    ])
+        assert.throws(() =>
+            assistedDecision(
+                [...good.slice(0, -1), { ...good.at(-1), ...diff }],
+                choices,
+            ),
+        );
+    assert.throws(() => assistedDecision([...good, good.at(-1)], choices));
+});
+test("Não combina dois IDs de sessão, erro ou ID de ferramenta reutilizado", () => {
+    assert.throws(() => calls([...good, ...pair("Skill", "a")]));
+    assert.throws(() =>
+        calls(good.map((e, i) => ({ ...e, session_id: String(i) }))),
+    );
+    for (const flag of [true, 1, "false", null]) {
+        const err = structuredClone(good[1]);
+        err.message.content[0].is_error = flag;
+        assert.throws(() =>
+            assistedDecision(good.toSpliced(2, 0, err), choices),
+        );
+    }
+});
+test("Workflow recusa progresso prematuro, falha e sessões misturadas", () => {
+    for (const rows of [
+        [wf[0], wf[2], wf[1], ...wf.slice(3)],
+        wf.toSpliced(3, 0, { ...wf[3], status: "failed" }),
+        wf.map((e, i) => ({ ...e, session_id: String(i) })),
+    ])
+        assert.throws(() => workflowResult(stream(rows)));
+});
+test("Métricas incoerentes não liberam o ajuste", () => {
+    for (const diff of [
+        { commit_mib: null },
+        { limite_commit_mib: Infinity },
+        { disponivel_mib: null },
+        { cpu_pct: 101 },
+        { cpu_pct: null },
+        { ram_mib: 0 },
+        { disponivel_mib: 999999 },
+    ])
+        assert.deepEqual(
+            options({ ...win, ...diff }, { deep: true, performance: true }),
+            {},
+        );
+    assert.deepEqual(options({ ...linux, psi_ram: null }, deep), {});
+    for (const n of [null, 100001])
+        assert.equal(
+            options({ ...mac, maxfiles_proc: n }, deep).maxfiles,
+            undefined,
+        );
+    assert.equal(budget({ ...win, commit_mib: null }).orcamento_mib, 0);
+});
+test("Diário vinculado à execução, plano, medição, SO e host", () => {
+    const review = {
+        run: "r1",
+        modo: "apply",
+        plano: choices,
+        candidatos: choices,
+    };
+    const rows = { energia: { antes: balanced, alvo: fast } };
+    const j = journal("r1", "h", win, review, rows);
+    const read = (
+        doc = j,
+        r = "r1",
+        h = "h",
+        os = "windows",
+        b = win,
+        p = review,
+    ) => validateJournal(doc, r, h, os, b, p);
+    assert.deepEqual(read(), rows);
+    for (const args of [
+        [{}],
+        [j, "r2"],
+        [j, "r1", "h2"],
+        [j, "r1", "h", "linux"],
+        [{ ...j, itens: {} }],
+        [{ ...j, version: undefined }],
+        [j, "r1", "h", "windows", { ...win, cpu_pct: 99 }],
+        [j, "r1", "h", "windows", win, { ...review, modo: "plan" }],
+    ])
+        assert.throws(() => read(...args));
+    const old = { so: "windows", host: "h", itens: rows },
+        p = { plano: choices, candidatos: choices };
+    assert.deepEqual(read(old, "r1", "h", "windows", win, p), rows);
+    assert.throws(() =>
+        read(old, "r1", "h", "windows", { ...win, energia: saver }, p),
+    );
+});
+test("Mesmo com soma recalculada, não troca o plano de CPU", () => {
+    const p = {
+        run: "r",
+        modo: "apply",
+        plano: { cpu_max_ac: 100 },
+        candidatos: { cpu_max_ac: 100 },
+    };
+    const doc = journal("r", "h", win, p, {
+        cpu_max_ac: { antes: 95, alvo: 100, plano: fast },
+    });
+    assert.throws(() => validateJournal(doc, "r", "h", "windows", win, p));
+});
+test("Reinício só fica disponível com trava própria e alteração concluída em console", () => {
+    const ok = {
+        ok: true,
+        mode: "apply",
+        remote: false,
+        tty: true,
+        owns: true,
+        changes: 1,
+    };
+    assert.ok(canRestart(ok));
+    for (const diff of [
+        { owns: false },
+        { disabled: true },
+        { mode: "rollback" },
+        { ok: false },
+        { changes: 0 },
+        { remote: true },
+        { tty: false },
+        { isolated: true },
+        { interrupted: true },
+    ])
+        assert.ok(!canRestart({ ...ok, ...diff }));
+});
+test("Falha depois da escrita e reversão parcial permitem repetir apenas o pendente", async () => {
+    const state = { ...linux };
+    let rows;
+    const io = {
+        measure: async () => ({ ...state }),
+        save: (r) => (rows = structuredClone(r)),
+        change: (k, v) => {
+            state[k] = v;
+            if (k === "dirty_bg") throw Error("falha");
+        },
+    };
+    await assert.rejects(apply(linux, { autogrupo: 1, dirty_bg: 8 }, deep, io));
+    io.change = (k, v) => {
+        if (k === "dirty_bg") throw Error("falha");
+        state[k] = v;
+    };
+    assert.deepEqual(await restore(rows, io), ["dirty_bg"]);
+    assert.equal(state.autogrupo, 0);
+    io.change = (k, v) => {
+        state[k] = v;
+    };
+    assert.deepEqual(await restore(rows, io), []);
+    assert.deepEqual(state, linux);
+});
+function fixture(t) {
+    const cwd = mkdtempSync(join(tmpdir(), "os tuning-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    cpSync(join(import.meta.dirname, "../src"), join(cwd, "src"), {
+        recursive: true,
+    });
+    mkdirSync(join(cwd, ".claude"));
+    for (const file of ["settingsoc.json", "settings-claude.json"])
+        cpSync(
+            join(import.meta.dirname, "../.claude", file),
+            join(cwd, ".claude", file),
+        );
+    return {
+        cwd,
+        cli: (...args) =>
+            spawnSync(process.execPath, ["src/tuning.mjs", ...args], {
+                cwd,
+                encoding: "utf8",
+                env: {
+                    ...process.env,
+                    TUNING_NO_REBOOT: "1",
+                    TUNING_PROVIDER: "go",
+                    OPENCODE_MODEL: "",
+                },
+            }),
+    };
+}
+test("Filtros vazios ou repetidos, provedor trocado e ID inválido param antes de medir", (t) => {
+    const { cwd, cli } = fixture(t);
+    for (const args of [
+        ["plan", "--local", "--only="],
+        ["plan", "--only", "energia", "--only", "energia"],
+        ["init", "--model="],
+        ["init", "--provider", "claude", "--model", models[0]],
+        ["verify", "../outro"],
+        ["plan", "--seconds", "1.5"],
+        ["plan", "--solo", "--local"],
+    ])
+        assert.equal(cli(...args).status, 1);
+    assert.equal(existsSync(join(cwd, ".runs")), false);
+});
+test("Settings personalizado, ilegível e hard link preservados", (t) => {
+    const { cwd, cli } = fixture(t);
+    const file = join(cwd, ".claude", "settings.local.json");
+    for (const s of ['{"custom":true}', "null", "{chave-nao-exibir"]) {
+        writeFileSync(file, s);
+        const r = cli("init");
+        assert.equal(r.status, 1);
+        assert.equal(readFileSync(file, "utf8"), s);
+        assert.doesNotMatch(r.stderr, /chave-nao-exibir/);
+    }
+    writeFileSync(file, JSON.stringify(config("go")));
+    linkSync(file, join(cwd, "guardado"));
+    assert.equal(cli("init", "--provider", "claude").status, 1);
+    assert.deepEqual(JSON.parse(readFileSync(file)), config("go"));
+});
+test("MCP rejeita argumentos fora do esquema e IDs vazios", () => {
+    const input = [[], null, "", { extra: "valor" }, {}]
+        .map((args, i) =>
+            JSON.stringify({
+                method: "tools/call",
+                id: i === 4 ? "" : i,
+                params: { name: "diagnostico", arguments: args },
+            }),
+        )
+        .join("\n");
+    const r = spawnSync(
+        process.execPath,
+        [join(import.meta.dirname, "../src/bridge.mjs")],
+        {
+            encoding: "utf8",
+            env: { ...process.env, TUNING_SAMPLE: '{"candidatos":{}}' },
+            input,
+        },
+    );
+    assert.equal(events(r.stdout).filter((e) => e.error).length, 5);
+});
+
+function simulatedHost(t) {
+    const { cwd, cli } = fixture(t);
+    const read = (p) => readFileSync(join(cwd, p), "utf8");
+    const write = (p, s) => writeFileSync(join(cwd, p), s);
+    write("mock.json", JSON.stringify(win));
+    write(
+        "src/system.mjs",
+        `
+import {readFileSync,writeFileSync,existsSync} from "node:fs";
+export const so="windows",balanced="${balanced}",saver="${saver}",fast="${fast}",sysctls={windows:{}};
+export function check(ok,m){if(!ok)throw Error(m)}
+export const admin=()=>false,shell=()=>1,snapshot=()=>JSON.parse(readFileSync("mock.json")),sample=snapshot;
+export function restart(){writeFileSync("unexpected","restart")}
+export function change(k,v){
+ const s=snapshot();s[k]=v;writeFileSync("mock.json",JSON.stringify(s));
+ if(existsSync("fail")&&v===fast)throw Error("falha injetada");
+}
+`,
+    );
+    const apply = () =>
+        cli(
+            "apply",
+            "--deep",
+            "--performance",
+            "--only",
+            "energia",
+            "--local",
+            "--seconds",
+            "0",
+        );
+    return {
+        cwd,
+        cli,
+        read,
+        write,
+        apply,
+        state: () => JSON.parse(read("mock.json")).energia,
+    };
+}
+function runId(r) {
+    return r.stdout.match(/\d{8}T\d{6}Z-[0-9a-f]{8}/)[0];
+}
+test("CLI isolada · falha após gravar dispara reversão e relatório", (t) => {
+    const m = simulatedHost(t);
+    m.write("fail", "1");
+    const r = m.apply();
+    assert.equal(r.status, 1);
+    assert.equal(m.state(), balanced);
+    assert.match(
+        m.read(".runs/" + runId(r) + "/RELATORIO.md"),
+        /estado anterior conferido/,
+    );
+    assert.ok(!existsSync(join(m.cwd, "unexpected")));
+});
+test("CLI isolada · concorrência preserva a trava de outro processo", (t) => {
+    const m = simulatedHost(t);
+    mkdirSync(join(m.cwd, ".runs"));
+    m.write(".runs/escrita.lock", "ocupado");
+    assert.equal(m.apply().status, 1);
+    assert.equal(m.read(".runs/escrita.lock"), "ocupado");
+    assert.equal(m.state(), balanced);
+});
+test("CLI isolada · ciclo completo, troca de diário, JSON truncado e rollback repetido", (t) => {
+    const m = simulatedHost(t),
+        a = runId(m.apply());
+    assert.equal(m.state(), fast);
+    assert.equal(m.cli("verify", a).status, 0);
+    assert.equal(m.cli("rollback", a).status, 0);
+    assert.equal(m.state(), balanced);
+    const b = runId(m.apply()),
+        path = (id) => ".runs/" + id + "/rollback.json",
+        copy = m.read(path(b));
+    for (const invalid of [m.read(path(a)), "{"]) {
+        m.write(path(b), invalid);
+        assert.equal(m.cli("rollback", b).status, 1);
+        assert.equal(m.state(), fast);
+    }
+    m.write(path(b), copy);
+    for (let i = 0; i < 2; i++) assert.equal(m.cli("rollback", b).status, 0);
+    assert.equal(m.state(), balanced);
+    assert.ok(!existsSync(join(m.cwd, "unexpected")));
+});
+test("CLI isolada · settings adicional bloqueia carregamento de projeto", (t) => {
+    const m = simulatedHost(t);
+    m.write(".claude/settings.json", "{}");
+    const r = m.cli("workflow", "--seconds", "0");
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /adicional/);
+});
+
+test("MCP · o lançador e o processo filho usam o mesmo contrato de medição", () => {
+    const { args } = request(
+        win,
+        choices,
+        { provider: "go", model: models[0], settings: config("go") },
+        { mode: "plan" },
+        tmpdir(),
+        { OPENCODE_API_KEY: "synthetic" },
+    );
+    const server = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers
+        .tuning;
+    const input = [
+        {
+            id: 1,
+            method: "initialize",
+            params: { protocolVersion: "2025-06-18" },
+        },
+        {
+            id: 2,
+            method: "tools/call",
+            params: { name: "diagnostico", arguments: {} },
+        },
+        {
+            id: 3,
+            method: "tools/call",
+            params: { name: "validar", arguments: answer },
+        },
+    ]
+        .map((m) => JSON.stringify(m))
+        .join("\n");
+    const child = spawnSync(server.command, server.args, {
+        env: { ...process.env, ...server.env },
+        input,
+        encoding: "utf8",
+    });
+    assert.equal(child.status, 0);
+    const [init, info, result] = events(child.stdout);
+    assert.equal(init.result.serverInfo.name, "os-tuning");
+    assert.deepEqual(
+        JSON.parse(info.result.content[0].text).candidatos,
+        choices,
+    );
+    assert.deepEqual(JSON.parse(result.result.content[0].text).plano, choices);
+});

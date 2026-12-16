@@ -1,0 +1,569 @@
+import { parseArgs } from "node:util";
+import { createHash, randomBytes } from "node:crypto";
+import {
+    readFileSync,
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    existsSync,
+    mkdirSync,
+    lstatSync,
+    realpathSync,
+} from "node:fs";
+import { join } from "node:path";
+import { hostname } from "node:os";
+import { createInterface } from "node:readline/promises";
+import {
+    so,
+    admin,
+    change,
+    check,
+    sample,
+    snapshot,
+    shell,
+    restart,
+} from "./system.mjs";
+import {
+    options,
+    reasons,
+    apply,
+    restore,
+    context,
+    budget,
+} from "./policy.mjs";
+import { journal, validateJournal, canRestart } from "./journal.mjs";
+import { configure, ask } from "./claude.mjs";
+
+const root = join(import.meta.dirname, ".."),
+    runs = join(root, ".runs"),
+    tag = /^\d{8}T\d{6}Z-[a-f0-9]{8}$/;
+const host = createHash("sha256")
+    .update(hostname() + "|" + so + "|" + root)
+    .digest("hex");
+const describe =
+    "node src/tuning.mjs init|audit|plan|apply|teams|workflow|session|verify ID|rollback ID [--deep] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider go|claude] [--model ID] [--performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
+function parse() {
+    const argspec = {};
+    for (const k of ["deep", "local", "quiet", "performance", "solo", "help"])
+        argspec[k] = { type: "boolean" };
+    for (const k of [
+        "provider",
+        "model",
+        "only",
+        "seconds",
+        "job-mib",
+        "maps",
+        "swappiness",
+        "nofile",
+    ])
+        argspec[k] = { type: "string" };
+    const {
+        positionals: p,
+        values: v,
+        tokens,
+    } = parseArgs({ tokens: true, options: argspec, allowPositionals: true });
+    check(
+        tokens.filter((t) => t.kind === "option").length ===
+            Object.keys(v).length &&
+            Object.values(v).every(
+                (x) => typeof x !== "string" || x.trim().length > 0,
+            ),
+        "Opção repetida ou vazia.",
+    );
+    if (v.help) {
+        console.log(describe);
+        process.exit(0);
+    }
+    const [mode = "audit", run] = p;
+    check(
+        [
+            "init",
+            "audit",
+            "plan",
+            "apply",
+            "teams",
+            "workflow",
+            "session",
+            "verify",
+            "rollback",
+        ].includes(mode),
+        describe,
+    );
+    check(
+        ["verify", "rollback"].includes(mode)
+            ? p.length === 2 && tag.test(run)
+            : p.length <= 1,
+        "Confira o ID de execução.",
+    );
+    const num = (k, min, max, ok = true) => {
+        if (v[k] === undefined) return;
+        check(
+            ok && /^\d+$/.test(v[k]) && +v[k] >= min && +v[k] <= max,
+            "Opção inválida · " + k,
+        );
+        return +v[k];
+    };
+    const deep = v.deep || ["teams", "workflow"].includes(mode);
+    check(
+        !(v.local || v.solo) || ["plan", "apply"].includes(mode),
+        "--local e --solo exigem plan ou apply.",
+    );
+    check(!(v.local && v.solo), "Escolha local ou solo.");
+    if (v.only) {
+        const allowed = {
+            windows: ["cpu_max_ac", "compressao"],
+            linux: [
+                "dirty_bg",
+                "swappiness",
+                "page_cluster",
+                "cache_vfs",
+                "mapas",
+                "autogrupo",
+            ],
+            macos: ["maxfiles"],
+        };
+        check(
+            Object.hasOwn(reasons, v.only) &&
+                (v.only === "energia" || allowed[so].includes(v.only)),
+            "Filtro desconhecido neste sistema.",
+        );
+        check(
+            deep || ["energia", "swappiness"].includes(v.only),
+            "Filtro exige --deep.",
+        );
+    }
+    if (v.quiet) check(mode === "session", "--quiet exige session.");
+    if (deep || v.performance || v.only || v.swappiness)
+        check(
+            ["teams", "workflow", "apply", "plan"].includes(mode),
+            "Ajustes exigem plan ou apply.",
+        );
+    if (v.provider || v.model)
+        check(
+            ["init", "teams", "workflow", "plan", "apply"].includes(mode) &&
+                !v.local,
+            "Provedor não se aplica.",
+        );
+    return {
+        ...v,
+        mode,
+        run,
+        deep,
+        seconds:
+            num("seconds", 0, 300) ?? (deep || mode === "session" ? 10 : 0),
+        job: num("job-mib", 1, 1048576),
+        maps: num("maps", 32768, 262144, deep && so === "linux"),
+        swappiness: num("swappiness", 1, 100, so === "linux"),
+        nofile: num(
+            "nofile",
+            256,
+            65536,
+            mode === "session" && so !== "windows",
+        ),
+    };
+}
+function dir(p) {
+    mkdirSync(p, { recursive: true, mode: 0o700 });
+    check(
+        !lstatSync(p).isSymbolicLink() && realpathSync(p) === p,
+        "Diretório redirecionado.",
+    );
+}
+function write(file, data) {
+    const temp = file + "." + randomBytes(5).toString("hex");
+    writeFileSync(
+        temp,
+        typeof data === "string" ? data : JSON.stringify(data, null, 2) + "\n",
+        { mode: 0o600, flag: "wx", flush: true },
+    );
+    renameSync(temp, file);
+}
+function load(run) {
+    check(tag.test(run), "ID inválido");
+    function read(name) {
+        const file = join(runs, run, name + ".json"),
+            stat = lstatSync(file);
+        check(
+            stat.isFile() &&
+                stat.nlink === 1 &&
+                stat.size < 1024 * 1024 &&
+                realpathSync(file) === file,
+            "Histórico redirecionado ou inválido.",
+        );
+        try {
+            return JSON.parse(readFileSync(file, "utf8"));
+        } catch {
+            throw Error("Histórico incompleto ou ilegível.");
+        }
+    }
+    return validateJournal(
+        read("rollback"),
+        run,
+        host,
+        so,
+        read("antes"),
+        read("plano"),
+    );
+}
+function report(o, id, info) {
+    const { before: b, after: a, plan, review, state, session } = info;
+    const out = [
+        `# Tuning · ${so} · ${id}`,
+        "",
+        `**${o.mode}** · ${state}`,
+        "",
+        "| Indicador | Antes | Alvo | Depois |",
+        "|---|---:|---:|---:|",
+    ];
+    const show = (x) => (x === null || x === undefined ? "—" : x);
+    for (const k of [...new Set([...Object.keys(b), ...Object.keys(a)])].sort())
+        if (!["perfis", "instante", "so"].includes(k))
+            out.push(
+                `| ${k} | ${show(b[k])} | ${show(plan[k])} | ${show(a[k])} |`,
+            );
+    if (review) {
+        out.push(
+            "",
+            "## Decisão",
+            "",
+            `Origem · ${review.modelo}. Motivo · ${review.motivo}. Turnos · ${show(review.turnos)}. Subagentes registrados · ${show(review.subagentes)}.`,
+        );
+        for (const [k, v] of Object.entries(review.candidatos))
+            out.push(
+                `- ${k} → ${v} (${Object.hasOwn(plan, k) ? "selecionado" : "preservado"}). ${reasons[k]}.`,
+            );
+        if (review.workflow)
+            out.push(
+                "Workflow " +
+                    review.workflow +
+                    " · " +
+                    review.tarefa +
+                    " · " +
+                    review.estado,
+            );
+        if (review.parecer)
+            out.push(
+                "",
+                "Parecer do modelo (texto informativo)",
+                "",
+                "    " + review.parecer,
+                "",
+            );
+        if (!Object.keys(review.candidatos).length)
+            out.push(
+                "Nenhum candidato elegível. Confira o filtro, os limites da carga e as opções específicas.",
+            );
+    }
+    if (b.isolado)
+        out.push("Ambiente isolado detectado. Alterações globais bloqueadas.");
+    if (b.tomada !== true) out.push("Tomada não confirmada.");
+    if (b.cpu_pct < 50)
+        out.push("CPU abaixo de 50%. Perfil de energia preservado.");
+    if (so === "macos" && b.pressao_vm !== 1)
+        out.push(
+            "Pressão de memória fora do critério ou sem leitura. Confira o Monitor de Atividade.",
+        );
+    if (so === "linux")
+        out.push(
+            "PSI mostra o percentual de tempo com tarefas em espera nos últimos 10 s. A escala de swappiness vai de 0 a 200.",
+        );
+    if (so === "windows")
+        out.push(
+            "Compare o commit com o limite. As leituras de páginas podem incluir arquivos mapeados. Confira Get-MMAgent se a compressão estiver indisponível.",
+        );
+    if (a.sha256_mib_s && b.sha256_mib_s)
+        out.push(
+            "",
+            `Sonda SHA-256 de uma thread, variação ${((a.sha256_mib_s / b.sha256_mib_s - 1) * 100).toFixed(1)}%. Repita a carga antes de atribuir ganho.`,
+        );
+    if (a.swap_out_pag !== undefined && b.swap_out_pag !== undefined)
+        out.push(
+            `Saíram ${a.swap_out_pag - b.swap_out_pag} páginas para swap em cerca de ${a.instante - b.instante} s.`,
+        );
+    if ((o.job || o.deep || session) && b.ram_mib) {
+        const x = budget(b, o.job);
+        out.push(
+            "",
+            "## CPU e memória da carga",
+            "",
+            `Reserva de ${x.reserva_mib} MiB. Orçamento de ${x.orcamento_mib} MiB para ${x.tarefas} tarefa(s), a ${o.job || 1024} MiB por tarefa.`,
+        );
+        if (x.orcamento_mib < (o.job || 1024))
+            out.push(
+                "A estimativa não cobre uma tarefa. Aguarde antes do build.",
+            );
+        if (session)
+            out.push("Valores da sessão filha", "", JSON.stringify(session));
+        else
+            out.push(
+                "Para recalcular e ativar, use node src/tuning.mjs session --job-mib " +
+                    (o.job || 1024) +
+                    ".",
+            );
+    }
+    out.push("", "## Conferência e rollback", "");
+    if (session)
+        out.push(
+            "Saia com exit. Processos iniciados no shell mantêm o ambiente até encerrar.",
+        );
+    else if (o.run || (o.mode === "apply" && Object.keys(plan).length)) {
+        const ref = o.run || id;
+        if (!o.run)
+            out.push(
+                "Confira os parâmetros registrados. O rollback preserva valores diferentes do original e do alvo.",
+                "",
+                "    node src/tuning.mjs verify " + ref,
+            );
+        else out.push("Execução original · " + ref);
+        out.push("", "    node src/tuning.mjs rollback " + ref);
+    } else out.push("Sem ajuste de sistema registrado nesta execução.");
+    return out.join("\n") + "\n";
+}
+async function main() {
+    check(
+        so && Number(process.versions.node.split(".")[0]) >= 24,
+        "Use Node.js 24+ em Linux, macOS ou Windows.",
+    );
+    const o = parse();
+    const remote = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].some(
+        (k) => !!process.env[k],
+    );
+    check(
+        !remote || !["apply", "rollback"].includes(o.mode),
+        "Sessão SSH detectada. Use audit ou plan e faça a alteração no console local.",
+    );
+    if (o.mode === "init") {
+        const c = configure(o);
+        console.log(
+            join(root, ".claude", "settings.local.json"),
+            c.provider,
+            c.model,
+        );
+        return;
+    }
+    dir(runs);
+    const id =
+            new Date().toISOString().slice(0, 19).replace(/[-:]/g, "") +
+            "Z-" +
+            randomBytes(4).toString("hex"),
+        folder = join(runs, id);
+    mkdirSync(folder, { mode: 0o700 });
+    const log = join(folder, "RELATORIO.md"),
+        save = (f, x) => write(join(folder, f + ".json"), x);
+    write(
+        log,
+        `# Execução ${id}\n\nSe interrompida, confira rollback.json e use node src/tuning.mjs rollback ${id}.\n`,
+    );
+    console.log("Execução", id);
+    let interrupted = false,
+        saved,
+        recovering = false;
+    const interrupt = () => {
+        interrupted = true;
+    };
+    const owns = () =>
+        locked &&
+        lstatSync(lock, { throwIfNoEntry: false })?.isFile() &&
+        readFileSync(lock, "utf8") === id;
+    const guard = () =>
+        check(
+            owns() && (recovering || !interrupted),
+            "Execução interrompida ou trava perdida.",
+        );
+    const io = {
+        measure: (n) => (n ? sample(n) : snapshot()),
+        change: (...args) => {
+            guard();
+            change(...args);
+        },
+        save: (itens) => {
+            guard();
+            const snapshot = structuredClone(itens);
+            save(
+                "rollback",
+                journal(id, host, info.before, info.review, snapshot),
+            );
+            saved = snapshot;
+        },
+    };
+    const lock = join(runs, "escrita.lock"),
+        info = { before: {}, after: {}, plan: {}, state: "Incompleta" };
+    let locked = false,
+        rows = {},
+        ok = false;
+    try {
+        try {
+            if (["apply", "rollback"].includes(o.mode)) {
+                check(
+                    !existsSync(lock),
+                    "Escrita bloqueada. Confira escrita.lock.",
+                );
+                writeFileSync(lock, id, { flag: "wx", mode: 0o600 });
+                locked = true;
+                if (o.mode === "apply") {
+                    process.on("SIGINT", interrupt);
+                    process.on("SIGTERM", interrupt);
+                }
+            }
+            const b = (info.before = await sample(o.seconds));
+            save("antes", b);
+            if (o.mode === "session") {
+                check(
+                    process.stdin.isTTY && !admin() && !b.isolado,
+                    "Use terminal interativo comum no host.",
+                );
+                if (o.nofile)
+                    check(
+                        b.nofile_soft !== -1 &&
+                            o.nofile >= b.nofile_soft &&
+                            (b.nofile_hard === -1 ||
+                                o.nofile <= b.nofile_hard) &&
+                            (so !== "macos" || o.nofile <= b.maxfiles_proc),
+                        "Confira limites soft, hard e kernel.",
+                    );
+                const x = budget(b, o.job),
+                    env = { ...process.env, ...x.env };
+                for (const k of Object.keys(env))
+                    if (
+                        /OPENCODE_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY|^BASH_ENV$|^ENV$/i.test(
+                            k,
+                        )
+                    )
+                        delete env[k];
+                info.session = {
+                    ...x,
+                    nofile_soft: o.nofile,
+                    prioridade_reduzida: !!o.quiet,
+                };
+                save("sessao", info.session);
+                console.log("Sessão filha. Use exit para sair.", info.session);
+                if (x.orcamento_mib < (o.job || 1024))
+                    console.log(
+                        "Memória estimada insuficiente. Aguarde antes do build.",
+                    );
+                check(
+                    shell(env, o.quiet, o.nofile) === 0,
+                    "Sessão terminou com erro.",
+                );
+            } else if (o.run) {
+                rows = load(o.run);
+                for (const [k, v] of Object.entries(rows))
+                    info.plan[k] = o.mode === "rollback" ? v.antes : v.alvo;
+                if (o.mode === "rollback") {
+                    const pending = await restore(rows, io);
+                    check(
+                        !pending.length,
+                        "Rollback pendente · " + pending.join(", "),
+                    );
+                }
+            } else if (
+                ["teams", "workflow", "plan", "apply"].includes(o.mode)
+            ) {
+                const choices = options(b, o),
+                    cfg = o.local ? null : configure(o);
+                const result = o.local
+                    ? { plano: choices, motivo: "regras_locais" }
+                    : ask(b, choices, cfg, o, folder);
+                info.plan = result.plano;
+                info.review = {
+                    run: id,
+                    modo: o.mode,
+                    modelo: cfg?.model || "local",
+                    provedor: cfg?.provider || "local",
+                    candidatos: choices,
+                    ...result,
+                };
+                save("plano", info.review);
+                if (o.mode === "apply") rows = await apply(b, info.plan, o, io);
+            }
+            const after = (info.after = await sample(o.seconds));
+            save("depois", after);
+            for (const [k, item] of Object.entries(rows)) {
+                context(after, k, item);
+                check(
+                    after[k] === info.plan[k],
+                    "Valor diferente do alvo · " + k,
+                );
+            }
+            if (locked) guard();
+            info.state =
+                {
+                    workflow: "Workflow concluído, sem escrita no SO",
+                    teams: "Revisão interativa, sem escrita no SO",
+                    plan: "Simulação sem escrita no SO",
+                    session: "Sessão encerrada",
+                }[o.mode] || "Concluída";
+            if (o.mode === "apply" && !Object.keys(info.plan).length)
+                info.state += " sem alterações";
+            write(log, report(o, id, info));
+            ok = true;
+        } catch (err) {
+            info.state = "Falha · " + err.message;
+            if (o.mode === "apply" && locked && saved) {
+                try {
+                    recovering = true;
+                    const pending = await restore(saved, io);
+                    info.state += pending.length
+                        ? " · rollback pendente em " + pending.join(", ")
+                        : " · estado anterior conferido";
+                } catch {
+                    info.state += " · confira o diário manualmente";
+                }
+            }
+            try {
+                info.after = await sample(0);
+                save("depois", info.after);
+            } catch {
+                info.after = {};
+            }
+            write(log, report(o, id, info));
+            process.exitCode = 1;
+        }
+        console.log(info.state, log);
+        const eligible = () =>
+            canRestart({
+                ok,
+                remote,
+                mode: o.mode,
+                tty: process.stdin.isTTY,
+                isolated: info.before.isolado,
+                disabled: process.env.TUNING_NO_REBOOT === "1",
+                owns: owns(),
+                changes: Object.keys(rows).length,
+                interrupted,
+            });
+        if (eligible()) {
+            const rl = createInterface({
+                input: process.stdin,
+                output: process.stdout,
+            });
+            rl.on("SIGINT", () => {
+                interrupt();
+                rl.close();
+            });
+            try {
+                if (
+                    (
+                        await rl.question(
+                            "Relatório salvo. Salve seu trabalho. Reiniciar agora? [sim/N] ",
+                        )
+                    )
+                        .trim()
+                        .toLowerCase() === "sim" &&
+                    eligible()
+                )
+                    restart();
+            } finally {
+                rl.close();
+            }
+        }
+    } finally {
+        process.off("SIGINT", interrupt);
+        process.off("SIGTERM", interrupt);
+        if (owns()) unlinkSync(lock);
+    }
+}
+main().catch((e) => {
+    console.error(e.message);
+    process.exitCode = 1;
+});

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 485" width="1200" height="485" role="img" aria-labelledby="title desc">
+<title id="title">Da coleta ao relatório de tuning</title>
+<desc id="desc">O computador mede e define opções. O modelo recebe os números e seleciona identificadores. O processo local confere, grava e verifica. A falha aciona uma tentativa de rollback. Só o operador pode autorizar o reinício após o relatório.</desc>
+<defs>
+  <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse"><path d="M48 0H0V48" stroke="#1b293f" fill="none"/></pattern>
+  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path fill="#8aa1b9" d="M0 0L10 5L0 10Z"/></marker>
+</defs>
+<rect width="1200" height="485" rx="18" fill="#0a1120"/><rect width="1200" height="485" rx="18" fill="url(#grid)"/>
+<g font-family="Arial, sans-serif" fill="#f1f5f9">
+<text x="40" y="53" font-size="30" font-weight="bold">Quem pode alterar o sistema operacional?</text>
+<text x="1160" y="51" text-anchor="end" font-size="16" fill="#55d6fd" letter-spacing="2">FLUXO DE EXECUÇÃO</text>
+<g fill="#101c31" stroke-width="1.6">
+<rect x="40" y="92" width="316" height="164" rx="14" stroke="#38bdf8"/>
+<rect x="442" y="92" width="316" height="164" rx="14" stroke="#b198fa"/>
+<rect x="844" y="92" width="316" height="164" rx="14" stroke="#34d399"/>
+<rect x="844" y="320" width="316" height="122" rx="14" stroke="#34d399"/>
+<rect x="442" y="320" width="316" height="122" rx="14" stroke="#f6c156"/>
+<rect x="40" y="320" width="316" height="122" rx="14" stroke="#38bdf8"/>
+</g>
+<g fill="none" stroke="#8aa1b9" stroke-width="2" marker-end="url(#arrow)">
+<path d="M357 174H437"/><path d="M759 174H839"/><path d="M1002 257V315"/><path d="M843 381H763"/><path d="M844 213H801V286H198V315"/>
+<path d="M356 381H437"/></g>
+<g font-size="16" font-weight="bold" letter-spacing="1.4">
+<text x="61" y="127" fill="#55d6fd">01   /   MÁQUINA</text><text x="463" y="127" fill="#bba7ff">02   /   OPENCODE</text><text x="865" y="127" fill="#4fe7b3">03   /   MÁQUINA</text>
+<text x="865" y="354" fill="#4fe7b3">SUCESSO</text><text x="463" y="354" fill="#f6c156">REGISTRO LOCAL</text><text x="61" y="354" fill="#55d6fd">FALHA NA APLICAÇÃO</text></g>
+<g font-size="24" font-weight="bold">
+<text x="61" y="167">Medir e filtrar</text><text x="463" y="167">Avaliar opções</text><text x="865" y="167">Aplicar e reler</text></g>
+<g font-size="19" fill="#c7d5e8">
+<text x="61" y="204">CPU, RAM, swap e energia</text><text x="61" y="231">Lista de ajustes permitidos</text>
+<text x="463" y="204">Claude Code envia a meta.</text><text x="463" y="231">O modelo devolve JSON.</text>
+<text x="865" y="204">Validar o estado atual</text><text x="865" y="231">Salvar o valor antes de gravar</text>
+<text x="61" y="390">Tentar reverter e conferir</text><text x="61" y="417">Bloquear o reinício</text>
+<text x="463" y="390">RELATORIO.md</text><text x="463" y="417">Antes, depois e rollback</text>
+<text x="865" y="390">Conferir o resultado</text><text x="865" y="417">Permitir a pergunta no fim</text>
+</g></g></svg>

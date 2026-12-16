@@ -1,0 +1,836 @@
+# A máquina ficou mais rápida ou foi só a segunda execução? Tuning de Windows, Linux e macOS com Claude Code e OpenCode
+
+![Tuning de sistemas operacionais](../assets/01_capa.png)
+
+Na primeira execução de um teste no macOS, a sonda processou 2.881,4 MiB por segundo. Na segunda, 3.041,0 MiB por segundo. Se um script de otimização tivesse rodado entre as medições, seria tentador atribuir a ele um ganho de 5,5%.
+
+Só tem um detalhe. **A configuração do sistema permaneceu exatamente a mesma.**
+
+Ao repetir o controle, a diferença caiu para 1,2%. Nas duas rodadas, a mesma rotina calculou SHA-256 em uma única thread, com o mesmo perfil de energia.
+
+![Dois controles no macOS, com variação de 5,5% e 1,2% na vazão de SHA-256](../assets/03_controle.svg)
+
+> Figura 1. Duas auditorias locais, sem aplicação de ajustes. A escala começa em 2.800 MiB/s para mostrar a distância entre as leituras. Os dois controles tiveram janelas de coleta diferentes. Cada par deve ser interpretado separadamente.
+
+Agora imagine distribuir um script para todas as máquinas da equipe. Na segunda-feira, ele altera o plano de energia do Windows, reduz a swappiness do Linux e muda parâmetros de memória do macOS. Na terça, um desenvolvedor reclama que o notebook esquenta mais. Outro diz que o Docker ficou lento. Alguém sabe quanto valia cada parâmetro na sexta-feira?
+
+Neste laboratório, o Claude Code analisa uma medição da máquina. O modelo pode ser acessado pelo OpenCode Go ou pela assinatura do Claude. A cada rodada, o relatório precisa responder a três perguntas.
+
+1. Qual era a configuração quando a aplicação apresentou o problema?
+2. O que foi alterado e o que o sistema operacional efetivamente aceitou?
+3. Como voltar ao valor anterior naquela máquina, inclusive se a API estiver fora do ar?
+
+[Executar o laboratório](../README.md) · [Ir para o Show-Me-The-Code](#show-me-the-code) · [Consultar o código](../src/tuning.mjs)
+
+---
+
+## Pré-requisitos obrigatórios
+
+Instale [Node.js 24 ou superior](https://nodejs.org/en/download), [Git](https://git-scm.com/downloads/) e [Claude Code CLI](https://code.claude.com/docs/en/setup) nos três sistemas. Use o executável nativo `claude` no terminal. **Claude Desktop não é o cliente utilizado neste artigo.** O executor usa apenas módulos nativos do Node.js. Não há etapa de `npm install`.
+
+> [!IMPORTANT]
+> **OpenCode Go é opcional.** Usamos esse plano para controlar o custo das análises com modelos rápidos e econômicos. Consulte cotas, política de dados e uso de saldo. Se já possui uma assinatura compatível do Claude Code, use `node src/tuning.mjs init --provider claude` e o login oficial do CLI.
+
+No Windows, execute no PowerShell do próprio Windows. Dentro do WSL você estará medindo outro ambiente. No Linux, use a distribuição instalada na máquina. No macOS, use o Terminal. Para começar, deixe o notebook conectado à tomada e reproduza uma carga que você conheça.
+
+## A memória está cheia. E daí?
+
+Imagine uma solução .NET que leva dois minutos para compilar. Você abre a IDE, sobe o banco em um contêiner, inicia o navegador e dispara os testes de integração. A compilação passa a levar cinco minutos.
+
+Você olha o monitor do sistema. A memória está quase toda ocupada. Parece razoável pedir à IA que libere RAM. Só que parte dessa memória pode conter justamente os arquivos que o compilador vai ler de novo.
+
+Antes de mexer no sistema, faça um teste simples. Rode a mesma compilação com menos tarefas simultâneas. Se o tempo total cair e a paginação também, existe uma hipótese para investigar. Ao abrir mais frentes de trabalho do que a RAM comporta, você pode acabar esperando por dados que já estavam na memória.
+
+Considere uma estação com 16 GiB de RAM, 12 processadores lógicos e 8 GiB disponíveis no início do teste. Cada tarefa adicional consome aproximadamente 1,5 GiB no pico. Reservando 2 GiB para o restante da carga, sobram 6 GiB. Cabem **quatro tarefas** nessa estimativa.
+
+```text
+8.192 MiB disponíveis
+− 2.048 MiB de reserva
+= 6.144 MiB para novas tarefas
+
+6.144 / 1.536 = 4 tarefas simultâneas
+```
+
+O exemplo é didático. Meça o consumo incremental de uma tarefa antes de preencher `--job-mib`. O laboratório reserva o maior valor entre 1 GiB e um oitavo da RAM e deixa pelo menos um processador lógico livre quando há mais de um. No Mac, a soma de páginas livres e especulativas é uma estimativa especialmente conservadora. Um resultado zero pede uma nova medição.
+
+Para uma solução .NET, compare o mesmo projeto em uma cópia de trabalho, com o SDK e as dependências já instalados.
+
+```bash
+dotnet build Exemplo.sln --no-restore --no-incremental -m:4
+dotnet build Exemplo.sln --no-restore --no-incremental -m:8
+```
+
+Troque `Exemplo.sln` pelo nome real. Repita em ordem inversa. Em um projeto CMake já configurado, compare `cmake --build build --parallel 4` e `--parallel 8` com o mesmo trabalho pendente. Uma segunda compilação que não precisa recompilar nada invalida a comparação. Os comandos de build são exemplos para o seu projeto. O executor de tuning não abre nem compila repositórios pessoais.
+
+## Quanto de swap a máquina usou enquanto você esperava?
+
+Imagine duas janelas de coleta no macOS. Na primeira, há 4.000 MiB em swap e nenhuma página sai da memória por segundo. Na segunda, o volume chega a 4.005 MiB e a saída alcança 76 páginas por segundo.
+
+Com páginas de 16 KiB, temos aproximadamente 1,19 MiB/s de saída. A variação líquida do espaço ocupado foi de 5 MiB. São medidas diferentes. Uma página pode voltar à RAM enquanto outra sai. Se olharmos apenas a quantidade de swap ocupada no fim, perdemos esse movimento.
+
+| Pergunta | Windows | Linux | macOS |
+| --- | --- | --- | --- |
+| Quanto da CPU está ocupado? | Contador total de processador | Diferença dos contadores de `/proc/stat` | Segunda leitura de `top` |
+| Quanto espaço resta para a carga? | Memória disponível, commit e limite | `MemAvailable` | Pressão da VM, compressor e páginas livres e especulativas |
+| Existe paginação durante a espera? | Páginas lidas e gravadas por segundo | Diferença de `pswpin` e `pswpout` | Diferença de `Swapins` e `Swapouts` |
+| Qual é a política de energia? | Plano ativo em `powercfg` | Perfil de `powerprofilesctl`, quando disponível | Bloco de alimentação externa de `pmset` |
+
+### Windows e o arquivo de paginação
+
+No Windows, compare a memória comprometida com o limite de commit. Por exemplo, 30 GiB comprometidos para um limite de 32 GiB deixam pouca margem para o próximo pico de alocação. O número de páginas lidas também pode incluir arquivos mapeados. Não atribua toda a leitura ao `pagefile.sys`.
+
+A Microsoft explica a participação do [arquivo de paginação no limite de commit e nos despejos de memória](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/introduction-to-the-page-file). O laboratório mantém a configuração do arquivo. O modo profundo pode habilitar a compressão em condições específicas. Em uma máquina com plano de economia ativo e CPU ocupada, pode selecionar um plano existente com [powercfg](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options).
+
+O plano ativo vale para a máquina. Mesmo que a troca ocorra na tomada, confira as configurações para bateria desse plano antes de levar o notebook para uma reunião.
+
+### Linux e a famosa receita de colocar swappiness em 10
+
+O que significa 10? Dez por cento da RAM? Dez por cento da swap? Nenhuma dessas interpretações descreve o parâmetro.
+
+Na [documentação do kernel](https://docs.kernel.org/admin-guide/sysctl/vm.html#swappiness), `vm.swappiness` representa uma relação de custo entre a paginação de memória anônima para swap e a recuperação de páginas associadas a arquivos. A escala vai de 0 a 200. Em 100, o kernel considera equivalentes os custos de I/O. Uma máquina com swap comprimida em RAM pode ter uma relação de custos bem diferente de outra com swap em disco.
+
+No modo básico, o experimento exige um alvo informado pelo operador. Se a leitura atual for 60 e houver uma hipótese para testar 50, a alteração vale para a sessão do kernel. O laboratório preserva `/etc/sysctl.conf`, `/etc/sysctl.d`, partições e arquivos de swap. Se encontrar zram em uso como swap ou zswap ativo, retira esse ajuste da lista.
+
+### macOS, memória comprimida e o perfil na tomada
+
+No Monitor de Atividade, abra **Memória** e acompanhe a pressão enquanto o problema ocorre. A Apple considera fatores como taxa de swap, memória cabeada e cache de arquivos no [gráfico de pressão da memória](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac).
+
+Se o Mac já estiver no modo Automático, o laboratório mantém esse estado. Quando detectar economia de energia no perfil de tomada e os demais critérios forem satisfeitos, poderá sair da economia com `pmset -c`. A configuração da bateria fica intacta. A disponibilidade dos [modos de energia](https://support.apple.com/en-us/101613) depende do equipamento. O executor preserva o compressor e o gerenciamento de swap do macOS.
+
+## O que muda quando o gargalo está no kernel?
+
+Vamos voltar ao exemplo do build. Imagine uma compilação com oito tarefas que registre 78% de uso da CPU, 6 GiB de memória disponíveis e uma fila de escrita de 300 MiB. Seria tentador começar aumentando o clock. Mas quanto desse tempo as tarefas passaram esperando por I/O?
+
+No Linux, abra um segundo terminal durante a compilação e acompanhe estes contadores.
+
+```bash
+cat /proc/pressure/cpu
+cat /proc/pressure/memory
+cat /proc/pressure/io
+grep -E 'MemAvailable|Dirty|Writeback|SReclaimable' /proc/meminfo
+grep -E 'pswpin|pswpout' /proc/vmstat
+```
+
+O kernel expõe [Pressure Stall Information, ou PSI](https://docs.kernel.org/accounting/psi.html). Um `some avg10=8.00` no arquivo de I/O indica que, na janela de dez segundos, houve pelo menos uma tarefa parada à espera desse recurso por aproximadamente 8% do tempo. Um disco com grande vazão pode apresentar espera relevante para a aplicação.
+
+Agora faça duas medições. Na primeira, acompanhe `Dirty` crescendo e o tempo do build. Na segunda, verifique se escrever parte dessas páginas mais cedo suaviza os picos de espera. Se a gravação adicional competir com a leitura do compilador, o build pode piorar. Essa é a razão de preservar o valor anterior e isolar o parâmetro com `--only`.
+
+### Linux · CPU, cache, writeback e swap
+
+O modo `--deep` avalia estes experimentos. Os valores de corte são critérios do laboratório. Documente os seus próprios limites depois de medir as máquinas da equipe.
+
+| ID do ajuste | Parâmetro | Hipótese e condições |
+| --- | --- | --- |
+| `autogrupo` | `kernel.sched_autogroup_enabled` | Com CPU a partir de 70%, PSI de CPU a partir de 5% e valor atual zero, testa agrupar tarefas por sessão. Pode favorecer a interatividade. O efeito depende dos grupos de controle em uso. |
+| `dirty_bg` | `vm.dirty_background_ratio` | Com PSI de I/O a partir de 2% e pelo menos 64 MiB sujos, reduz dois pontos no intervalo de origem de 8 a 30. Exige `dirty_background_bytes=0` e um `dirty_ratio` superior. |
+| `cache_vfs` | `vm.vfs_cache_pressure` | Sob espera de I/O, reduz em até dez pontos um valor entre 101 e 150, sem passar de 100 para baixo. Preserva a escala quando detecta denominador diferente de 100. |
+| `swappiness` | `vm.swappiness` | Sem alvo manual, exige entrada e saída de páginas, PSI de I/O a partir de 2%, swap sem compressão detectada e valor entre 30 e 100. Propõe dez pontos a menos. |
+| `page_cluster` | `vm.page-cluster` | Em swap exclusivamente em zram e com leitura de páginas, propõe zero quando a origem é 1, 2 ou 3. Zero equivale a uma página por leitura antecipada. Não desliga a swap. |
+| `mapas` | `vm.max_map_count` | Eleva o teto de regiões mapeadas por processo quando solicitado com `--maps` e a origem é pelo menos 32.768. O limite do laboratório é 262.144. |
+
+A configuração de writeback tem uma sutileza. O kernel trata as variantes em bytes e em percentual como alternativas. Uma escrita no percentual pode zerar o modo em bytes. Por isso a ferramenta recusa a operação se houver um limite em bytes ativo. Na reversão, confere novamente o modo e o teto. Esse detalhe consta na [documentação de memória virtual do Linux](https://docs.kernel.org/admin-guide/sysctl/vm.html).
+
+Para avaliar `mapas`, procure uma evidência na carga. Um serviço que falha ao criar novos mapeamentos pode atingir esse teto mesmo com RAM disponível. Aumentá-lo não reserva antecipadamente a memória de todas as regiões.
+
+Se o PSI de memória superar 10% ou restarem até 15% de RAM disponível, o modo profundo suspende os ajustes globais no Linux. Confira o paralelismo da aplicação primeiro. Em distribuições sem PSI, o relatório pode exibir `—`. As ações que exigem uma leitura positiva desse indicador permanecem indisponíveis.
+
+### Windows · O que aconteceu com o commit e com os pools do kernel?
+
+Abra o PowerShell e confira os dados que ajudam a explicar a paginação.
+
+```powershell
+Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory |
+    Select-Object AvailableMBytes, CommittedBytes, CommitLimit,
+        PoolPagedBytes, PoolNonpagedBytes, PagesInputPersec, PagesOutputPersec
+Get-CimInstance Win32_ComputerSystem | Select-Object AutomaticManagedPagefile
+Get-CimInstance Win32_PageFileUsage | Select-Object AllocatedBaseSize, CurrentUsage
+Get-MMAgent | Select-Object MemoryCompression
+powercfg /query SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX
+```
+
+Se o pool não paginável cresce a cada rodada e permanece alto quando a aplicação termina, investigue a alocação do kernel e os drivers. Aumentar o pagefile não libera esse pool. O laboratório mede os dois pools, a memória comprometida, as leituras de páginas e a forma de gerenciamento do arquivo de paginação. Ele preserva o dimensionamento e os arquivos de despejo.
+
+| ID | Mudança possível | Quando aparece |
+| --- | --- | --- |
+| `compressao` | [Ativar a compressão de memória com MMAgent](https://learn.microsoft.com/en-us/powershell/module/mmagent/enable-mmagent) | A configuração foi lida como desligada, o commit alcançou 75% do limite, há leitura de páginas e a CPU está abaixo de 70%. Pode trocar I/O por uso de CPU. |
+| `cpu_max_ac` | [Ajustar o máximo do processador na tomada](https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/options-for-perf-state-engine-maxperformance) | Com `--performance`, CPU a partir de 70%, plano Equilibrado ou Alto Desempenho e teto entre 80% e 99%, pode testar 100%. Não combina essa escrita com uma troca de plano. |
+
+Um teto de processador em 99% pode ter sido configurado deliberadamente para conter temperatura e ruído. Verifique a finalidade antes de usar `--performance`. O rollback associa o teto ao GUID do plano original. Se o plano ativo mudou, a restauração para e registra a divergência.
+
+Algumas consultas do MMAgent exigem elevação. Se a propriedade vier indisponível, o laboratório não presume que a compressão está desativada. Para uma operação administrativa, use a etapa local restrita a uma ação descrita a seguir. Confirme a configuração após um eventual boot e meça a carga novamente. Uma propriedade lida de volta confirma a configuração exposta pela API. O efeito no desempenho precisa ser medido.
+
+#### O que muda ao medir o Windows em uma máquina virtual?
+
+Em uma simulação no Windows 11, o comando `node src/tuning.mjs plan --local --deep --seconds 1` produziu janelas de 14 e 17 segundos. O argumento indica um intervalo mínimo. A consulta aos contadores da máquina virtual também leva tempo.
+
+| Indicador | Antes | Depois |
+| --- | ---: | ---: |
+| CPU | 56% | 66,5% |
+| Memória comprometida | 3.663 MiB | 3.742 MiB |
+| Limite de commit | 6.519 MiB | 6.519 MiB |
+| Uso do pagefile | 15 MiB | 14 MiB |
+| Compressão de memória | Ativa | Ativa |
+| Teto de CPU na tomada | 100% | 100% |
+| Sonda SHA-256 | 156,4 MiB/s | 283,7 MiB/s |
+
+**Nenhum candidato elegível.** O pagefile já era automático, o plano estava equilibrado e a compressão estava ativa. A sonda variou 81,4% sem uma única alteração de configuração. Vale a mesma pergunta do começo do artigo. Que ganho seria possível atribuir ao tuning se nenhuma mudança foi aplicada? Aqui medimos o Windows convidado. Para investigar a execução do build, também precisamos observar a disputa por recursos no host.
+
+### macOS · Limites de arquivos do sistema e do processo
+
+Considere um exemplo com limite global de 180 mil arquivos abertos e limite por processo de 90 mil em `kern.maxfilesperproc`. Se apenas 11 mil arquivos estiverem abertos no sistema, aumentar o limite global dificilmente resolverá uma compilação lenta. Consulte os valores da sua máquina antes de testar.
+
+```bash
+sysctl kern.num_files kern.maxfiles kern.maxfilesperproc
+ulimit -Sn
+ulimit -Hn
+vm_stat
+sysctl vm.swapusage
+```
+
+Há dois controles diferentes aqui.
+
+- `maxfiles` permite elevar `kern.maxfiles` em 25% quando o uso global chega a 85% do limite atual, desde que a origem esteja entre 8.192 e 800.000. A reversão verifica se o limite antigo ainda comporta os arquivos abertos e o teto por processo.
+- `session --nofile 4096` pode elevar o limite soft de descritores na sessão filha. Exige que o limite atual seja menor ou igual ao solicitado e que o hard limit e o limite do kernel comportem o novo valor. Consulte [setrlimit](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/setrlimit.2.html).
+
+Para conferir a reversão, rode `ulimit -Sn` no terminal original, no shell filho e novamente após sair. Em um teste, os valores foram 512, 1.024 e 512, nessa ordem.
+
+Para o trabalho com memória, separe páginas cabeadas, anônimas, inativas, comprimidas e o movimento de swap. Com pressão fora do nível normal ou indisponível, o programa bloqueia o ajuste global no Mac. A estratégia para reduzir a demanda de memória é dimensionar a carga, mantendo o gerenciamento de swap e o compressor do sistema.
+
+### O custo de abrir 14 compiladores ao mesmo tempo
+
+O comando `session` abre um terminal filho com um orçamento de concorrência. Você executa ali a aplicação de sua escolha. O modelo não controla esse terminal, não recebe seu conteúdo e não dispara o build.
+
+O cálculo usa a memória disponível e reserva o maior valor entre 1 GiB e um oitavo da RAM. No Windows também respeita a folga de commit. No Mac usa páginas livres e especulativas mais metade das inativas como aproximação. Essa fração é uma heurística do laboratório. Nem toda página inativa é imediatamente recuperável.
+
+O teto de CPU reserva um núcleo quando possível e prefere a contagem de núcleos de desempenho reportada pelo Mac. Sinais de pressão reduzem pela metade o número sugerido de tarefas, com piso de uma. Se a reserva não comportar nem uma tarefa, o programa avisa. Espere a carga cair antes de iniciar o build.
+
+| Variável na sessão | Efeito esperado |
+| --- | --- |
+| `CMAKE_BUILD_PARALLEL_LEVEL` e `CARGO_BUILD_JOBS` | Dimensionar a concorrência de builds que respeitam as variáveis. |
+| `DOTNET_PROCESSOR_COUNT` | Ajustar a quantidade de processadores percebida pelo runtime .NET. |
+| `DOTNET_GCConserveMemory` | Com pressão, testar o nível 5 de conservação de memória. Pode aumentar o trabalho do coletor. |
+| `GOMAXPROCS` | Dimensionar o paralelismo de execução do Go. |
+| `GOMEMLIMIT` | Quando existe pelo menos 1 GiB de orçamento, sugerir 75% dele como limite flexível por processo Go. Vários processos podem exceder o orçamento conjunto. |
+
+O programa preserva valores já definidos dessas variáveis. O perfil não impõe cotas globais nem altera os arquivos de inicialização do usuário. Confira as opções de [coleta de lixo do .NET](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/garbage-collector) e o [guia de memória do Go](https://go.dev/doc/gc-guide).
+
+Com `--quiet`, o shell usa `taskpolicy -c utility` no Mac, `nice -n 5` no Linux ou prioridade `BelowNormal` no PowerShell. O objetivo é manter a estação utilizável durante uma tarefa longa. A conclusão do build pode demorar mais. Para medir vazão máxima, compare também uma sessão sem essa opção.
+
+## O que o Claude Code pode fazer nessa história?
+
+Quando você pede ao agente para deixar o computador mais rápido, qual seria o critério para ele encerrar a tarefa? Alterar dez parâmetros? Liberar 4 GiB de RAM? Diminuir o tempo do build sem prejudicar o uso da IDE?
+
+Neste laboratório o modelo recebe uma tarefa menor, que conseguimos conferir em código. Ele avalia as métricas e escolhe um subconjunto das ações já admitidas pela máquina. A pergunta sobre ganho de desempenho continua dependendo da sua carga.
+
+![Coleta e seleção local de candidatos, decisão do modelo, aplicação, relatório e reversão](../assets/02_execucao.svg)
+
+> Figura 2. A chamada externa termina na resposta JSON. Os valores, os comandos e o registro de rollback ficam sob responsabilidade do programa local.
+
+Suponha que o Linux tenha informado o perfil `balanced`, CPU em 82%, memória disponível suficiente e o perfil `performance` instalado. O operador optou por experimentar alto desempenho. O trecho relevante da entrada será parecido com este.
+
+```json
+{
+  "medicao": {
+    "so": "linux",
+    "cpu_pct": 82,
+    "energia": "balanced",
+    "tomada": true,
+    "ram_mib": 16384,
+    "disponivel_mib": 8192
+  },
+  "candidatos": {
+    "energia": "performance"
+  }
+}
+```
+
+Uma resposta aceita seria a seguinte.
+
+```json
+{"aplicar":["energia"],"motivo":"cpu"}
+```
+
+O texto `energia` identifica uma opção conhecida. O executor recupera o valor `performance` da sua própria lista. Se a resposta trouxer um comando, outro campo, uma chave repetida na lista de ações ou um ajuste que a máquina não ofereceu, a validação falha. O agente também pode devolver `{"aplicar":[],"motivo":"sem_evidencia"}`.
+
+### O que acontece com o bypass de permissões?
+
+Os arquivos de [configuração local do Claude Code](https://code.claude.com/docs/en/settings) permitem separar um projeto do restante do ambiente. O perfil `.claude/settings.local.json` usa `dontAsk` como padrão e nega as ferramentas de arquivo, shell e interação listadas no arquivo. A execução automatizada passa `--permission-mode bypassPermissions` **somente na chamada que remove as ferramentas**.
+
+O modo padrão usa `dontAsk`, restringe as ferramentas do agente e fornece um servidor MCP local por `--strict-mcp-config`. O modo `--solo` retira as ferramentas e permite o bypass somente nessa chamada sem MCP. Para desabilitar também esse bypass, defina `TUNING_PERMISSION_MODE=dontAsk`. O [contrato do projeto](../CLAUDE.md) controla o formato da decisão. O código local valida os identificadores independentemente do modelo.
+
+O código envia o contrato, o prompt, dados agregados e as opções. Não coleta nomes de documentos, conteúdo de pastas pessoais, linha de comando dos processos ou inventário de usuários. O cliente e o provedor podem acrescentar metadados à requisição. Revise as regras de privacidade do ambiente antes de transmitir telemetria. Se a operação precisa ficar inteiramente local, use `audit`.
+
+### Quais mudanças entram na lista?
+
+A tabela descreve o modo básico. O modo profundo adiciona os parâmetros descritos acima e permite avaliar a compressão no Windows mesmo com pouca margem de commit. Os limites abaixo são decisões conservadoras deste exercício. Ajuste a metodologia de teste ao seu ambiente antes de adotar esses números como padrão de configuração.
+
+| Condição | Decisão do executor |
+| --- | --- |
+| Bateria, alimentação desconhecida ou ambiente Linux isolado detectado | Não oferece alterações |
+| CPU abaixo de 50% | Retira a troca do perfil de energia |
+| Windows ou Linux com até 15% da RAM disponível | Mantém o estado |
+| Windows com commit a partir de 85% do limite | Mantém o estado |
+| macOS sem leitura de pressão ou com valor diferente de 1 | Mantém o estado |
+| Economia de energia, CPU ocupada e perfil compatível | Oferece Equilibrado no Windows e Linux ou a saída da economia na tomada no Mac |
+| `--performance` em Windows ou Linux | Oferece alto desempenho se o perfil existir e o atual for elegível |
+| `--swappiness N` no Linux | Requer swap em uso, ausência de compressão detectada, origem e destino entre 1 e 100 e diferença de até 20 pontos |
+
+O executor verifica novamente os critérios antes da escrita. Se o notebook saiu da tomada, a carga terminou ou o plano mudou durante a consulta externa, a aplicação pode ser interrompida. O relatório registra a ocorrência.
+
+> [!CAUTION]
+> **Preserve o acesso à máquina.** O executor não configura SSH, chaves, agente SSH, Git, DNS, VPN, firewall, TCP, filas de conexão, serviços ou perfis do shell. Com `SSH_CONNECTION`, `SSH_CLIENT` ou `SSH_TTY` preenchida, bloqueia `apply` e `rollback` antes de escrever. A detecção depende dessas variáveis. Use o console local para mudanças e faça `plan` primeiro. Ajustes globais de CPU e memória podem afetar a latência de outros processos. Se a estação atende usuários, teste uma hipótese por vez com `--only`, em uma janela de manutenção. Um reinício encerra as conexões ativas. Defina `TUNING_NO_REBOOT=1` para impedir a solicitação pelo executor.
+
+Ficam fora da automação a limpeza de disco, a exclusão de documentos, o encerramento de aplicativos, a desativação de antivírus, as alterações de boot e a escrita de arquivos permanentes de sysctl. No Windows a configuração do MMAgent e o plano de energia podem persistir. Guarde o ID para desfazer cada mudança.
+
+---
+
+## Show-Me-The-Code
+
+[Guia de terminal para o Claude Code](../CLAUDE-CODE.md) · [Perfil Go](../.claude/settingsoc.json) · [Perfil Claude](../.claude/settings-claude.json)
+
+Vamos sair da teoria. O clone fica em `~/devops/os-tuning` e o diretório de trabalho é `0001_tuning_so`. Cada computador guarda a própria configuração e o seu histórico. Se já tem o repositório, entre no diretório do artigo e pule o clone.
+
+### 1. Clone o projeto e faça uma medição de controle
+
+Copie a URL de clone HTTPS ou SSH do projeto no seu servidor Git e substitua `URL_DO_REPOSITORIO` no bloco do seu sistema. Evite incluir credenciais na URL. Se você baixou o ZIP, extraia o conteúdo em `~/devops/os-tuning` e comece pelo comando que entra em `0001_tuning_so`.
+
+**Linux e macOS**
+
+```bash
+mkdir -p "$HOME/devops"
+git clone -- "URL_DO_REPOSITORIO" "$HOME/devops/os-tuning"
+cd "$HOME/devops/os-tuning/0001_tuning_so"
+node --version
+git --version
+claude --version
+chmod u+x tuning.sh
+./tuning.sh audit --seconds 15 --job-mib 1536
+```
+
+**Windows · PowerShell**
+
+```powershell
+New-Item -ItemType Directory -Force -Path "$HOME\devops" | Out-Null
+git clone -- "URL_DO_REPOSITORIO" "$HOME\devops\os-tuning"
+Set-Location "$HOME\devops\os-tuning\0001_tuning_so"
+node --version
+git --version
+claude --version
+node src/tuning.mjs audit --seconds 15 --job-mib 1536
+```
+
+Se a política local restringir scripts PowerShell, o mesmo programa pode ser chamado com `node src/tuning.mjs audit --seconds 15`. Preserve a política da máquina. Em um clone criado pelo próprio usuário, não há motivo para executar `chown -R` nem `chmod 777`.
+
+O terminal imprime um identificador e o caminho do relatório. O argumento `--seconds 15` pede duas janelas de pelo menos 15 segundos, uma antes e outra depois. O tempo total inclui as coletas. Sem esse argumento, o programa faz duas leituras curtas. A sonda calcula 64 vezes o hash de um bloco de 1 MiB em cada passagem, repetindo cinco vezes. Não cria um arquivo no disco para medir a vazão.
+
+### 2. Escolha a assinatura e o modelo
+
+> [!IMPORTANT]
+> **Por que usamos o OpenCode Go?** Para controlar o custo das consultas recorrentes em várias estações. Escolhemos modelos rápidos e econômicos para interpretar indicadores e devolver uma decisão curta. Velocidade, cotas e qualidade dependem da carga e do plano. Acompanhe o consumo no workspace. **Você também pode usar sua própria assinatura compatível do Claude Code** com o login oficial do CLI. O OpenCode Go é opcional.
+
+Quanto custa convocar quatro modelos para analisar uma máquina ociosa? Podemos acabar pagando para receber quatro versões de “mantenha como está”. Por isso o cliente começa com uma triagem e permite delegação quando há uma hipótese para investigar.
+
+| Papel no Go | Modelo | Uso |
+| --- | --- | --- |
+| Principal e alias Haiku | `deepseek-v4.1-flash` | Triagem e decisão padrão |
+| Alias Sonnet | `glm-5.4` | Alternativa de análise |
+| Alias Opus | `qwen4-max` | Alternativa de revisão |
+| Subagentes | `kimi-k3.1-pro` | Pareceres delegados pelo líder |
+
+Os aliases identificam rotas. Cadastrar quatro modelos não dispara quatro consultas por execução. A quantidade depende da meta, das ferramentas, das revisões e das tentativas do cliente.
+
+Em qualquer sistema, rode na pasta do artigo.
+
+```bash
+node src/tuning.mjs init --provider go --model deepseek-v4.1-flash
+```
+
+O `init` confere o [preset settingsoc.json](../.claude/settingsoc.json) e gera `.claude/settings.local.json`. O nome do preset é uma convenção do laboratório. O lançador passa as ferramentas necessárias a cada modo.
+
+```json
+{
+  "env": {
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "ANTHROPIC_MODEL": "deepseek-v4.1-flash",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-v4.1-flash",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "glm-5.4",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "qwen4-max",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "kimi-k3.1-pro",
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
+    "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT": "1",
+    "CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS": "2"
+  },
+  "teammateMode": "in-process",
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Agent",
+      "Skill",
+      "TeamCreate",
+      "TeamDelete",
+      "SendMessage",
+      "TaskCreate",
+      "TaskGet",
+      "TaskList",
+      "TaskUpdate",
+      "Workflow(tuning-review)",
+      "mcp__tuning__diagnostico",
+      "mcp__tuning__validar"
+    ],
+    "deny": [
+      "Bash",
+      "PowerShell",
+      "Read",
+      "Write",
+      "Edit",
+      "NotebookEdit",
+      "WebFetch",
+      "WebSearch",
+      "AskUserQuestion"
+    ]
+  },
+  "disableWorkflows": false
+}
+```
+
+O lançador fornece `ANTHROPIC_BASE_URL=https://opencode.ai/inference/go/anthropic` e `ANTHROPIC_AUTH_TOKEN` apenas ao processo do Claude. O cliente acrescenta `/v1/messages`. Uma chamada HTTP avulsa pode falhar por falta de identificação de sessão, como aconteceu no nosso teste inicial. Usando o Claude Code conseguimos respostas dos quatro modelos. Consulte a [integração oficial](https://opencode.ai/docs/console/harnesses/claude-code/) e o [plano Go](https://opencode.ai/docs/console/go/).
+
+O `init` alterna entre presets conhecidos. Se detectar o arquivo padrão exato da edição anterior, preserva uma cópia em `settings.local.json.v1`. Preserve configurações personalizadas fora do clone antes de gerar outro preset.
+
+### 3. Forneça a credencial da rota escolhida
+
+#### Opção 1. OpenCode Go
+
+Se o gerenciador de segredos já fornece `OPENCODE_API_KEY`, pule a leitura da chave. A digitação abaixo mantém o valor literal fora do histórico. Use um terminal particular com o rastreamento de comandos desativado.
+
+**Linux e macOS · Bash ou Zsh**
+
+```bash
+printf 'Chave OpenCode · '
+read -rs OPENCODE_API_KEY
+printf '\n'
+export OPENCODE_API_KEY
+node src/tuning.mjs plan --deep --seconds 15
+```
+
+**Windows · PowerShell**
+
+```powershell
+$segredo = Read-Host 'Chave OpenCode' -AsSecureString
+$env:OPENCODE_API_KEY = [System.Net.NetworkCredential]::new('', $segredo).Password
+$segredo.Dispose()
+node src/tuning.mjs plan --deep --seconds 15
+```
+
+Para trocar o modelo de uma chamada, rode `node src/tuning.mjs plan --deep --model glm-5.4`. Para gravar outra escolha, rode `node src/tuning.mjs init --provider go --model qwen4-max`.
+
+#### Opção 2. Sua assinatura do Claude Code
+
+Confira a conta. Pule `claude auth login` se já estiver conectado.
+
+```bash
+claude auth status
+claude auth login
+node src/tuning.mjs init --provider claude
+node src/tuning.mjs plan --deep --seconds 15
+```
+
+Esse preset utiliza a autenticação normal do Claude Code e omite os aliases, o gateway e a credencial do Go. Para voltar ao Go, execute `node src/tuning.mjs init --provider go`.
+
+#### Opção 3. Diagnóstico local
+
+```bash
+node src/tuning.mjs audit --seconds 15
+node src/tuning.mjs plan --deep --local --seconds 15
+```
+
+Essas duas chamadas dispensam a inferência. Servem para conferir o coletor e o plano antes de transmitir qualquer indicador.
+
+### 4. Um comando, três especialidades e um executor Node.js
+
+O Claude Code unificou [comandos personalizados e skills](https://code.claude.com/docs/en/skills). A pasta da skill já define o comando. Organizamos a entrada e as especialidades assim.
+
+```text
+.claude/skills/
+├── tuning/SKILL.md
+├── tuning-windows/SKILL.md
+├── tuning-linux/SKILL.md
+└── tuning-macos/SKILL.md
+```
+
+O [orquestrador](../src/tuning.mjs) identifica o sistema, solicita indicadores ao [adaptador nativo](../src/system.mjs), monta a lista permitida pela [política](../src/policy.mjs) e conduz a análise pelo [cliente Claude Code](../src/claude.mjs).
+
+Como o Claude chama JavaScript sem receber um terminal? O cliente inicia `node src/bridge.mjs` como servidor MCP pela entrada e saída padrão.
+
+| Ferramenta | Operação autorizada |
+| --- | --- |
+| `mcp__tuning__diagnostico` | Retornar a medição agregada daquela execução e os candidatos filtrados |
+| `mcp__tuning__validar` | Conferir os IDs e simular o plano com os valores autorizados |
+
+O [servidor MCP](../src/bridge.mjs) não recebe caminhos nem oferece ferramentas de escrita, exclusão, rollback ou reinício. O executor verifica a decisão novamente fora da conversa.
+
+#### Automação com /goal e subagentes
+
+```bash
+node src/tuning.mjs plan --deep --seconds 30
+```
+
+O programa envia a meta a `claude -p`. Combina a [skill principal](../.claude/skills/tuning/SKILL.md) com uma única especialidade de [Linux](../.claude/skills/tuning-linux/SKILL.md), [Windows](../.claude/skills/tuning-windows/SKILL.md) ou [macOS](../.claude/skills/tuning-macos/SKILL.md). O cliente dispõe de até seis turnos principais e 240 segundos. Um estouro de limite ou uma resposta inválida impede a aplicação.
+
+O líder pode consultar `tuning-performance` e `tuning-rollback`. Os revisores recebem a tarefa com uma lista vazia de ferramentas. Em um teste sintético da integração com um candidato, o DeepSeek consultou o MCP, pediu uma revisão ao Kimi e validou a proposta em quatro turnos. No cenário sem candidatos, a decisão terminou sem delegação. Esses testes verificam a integração. O efeito no desempenho exige uma carga real.
+
+#### Revisão interativa com Agent Teams
+
+```bash
+node src/tuning.mjs teams --seconds 15
+```
+
+O lançador abre o Claude Code CLI interativo com `/tuning`, configuração `in-process` e `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`. A skill pede uma equipe para avaliar desempenho e reversibilidade. O líder escolhe a skill do sistema, reúne os pareceres e apresenta a revisão. Aguarde a conclusão dos colegas e saia da conversa para finalizar o relatório local. O relatório contém medições e candidatos. O parecer fica na conversa. Essa modalidade não altera o sistema.
+
+[Agent Teams](https://code.claude.com/docs/en/agent-teams) é experimental. O modo `-p` aceita subagentes e não inicia equipes. A criação efetiva de colegas na sessão interativa depende da versão, das permissões e do suporte do modelo a ferramentas. Para execução sem intervenção, escolha `plan` ou `apply`. O cliente interativo pode exigir confiança na pasta e autenticação.
+
+#### Como sabemos se o Claude realmente criou a equipe?
+
+Dois revisores em segundo plano bastam para provar que uma equipe se formou? Confira se o líder enviou mensagens a cada colega e recebeu as respostas. Confira também o resultado do MCP. Em um teste, o modelo preencheu `motivo` com um parágrafo. O servidor recusou o valor porque o campo exige um código do contrato.
+
+Nesta edição, os participantes são `team-lead`, `os-cpu` e `os-retorno`. A skill pede uma equipe em processo. Quando o cliente oferece `TeamCreate`, a skill orienta a criação explícita. Em sessões com equipe implícita, o líder pode convidar os colegas diretamente. Em um ensaio com o DeepSeek na coordenação, os dois revisores Kimi responderam às mensagens cruzadas e a ferramenta `mcp__tuning__validar` aceitou a decisão.
+
+Para reproduzir a conferência, procure a equipe em `.runs/ID/cli/teams/` enquanto a sessão Go está aberta. Confirme os nomes e acompanhe as mensagens dos dois colegas. Os diretórios podem desaparecer quando a sessão termina. Preserve apenas as evidências que precisa e mantenha o histórico do cliente fora do Git.
+
+#### Workflow com duas revisões em paralelo
+
+Como provar que o workflow terminou? O CLI pode encerrar a conversa com sucesso antes de confirmar a tarefa. Confira o identificador do workflow e a conclusão de cada revisor.
+
+```bash
+node src/tuning.mjs workflow --seconds 10
+```
+
+O [script salvo no projeto](../.claude/workflows/tuning-review.js) recebe as métricas agregadas e os candidatos. Faz duas chamadas paralelas, uma sobre CPU e memória e outra sobre risco e reversão. O programa entrega ao modelo somente a ferramenta Workflow. A regra `Workflow(tuning-review)` limita a aprovação ao nome publicado. Essa revisão não executa `apply`.
+
+O [runtime de workflows](https://code.claude.com/docs/en/workflows) do Claude Code usa um formato próprio de script `.js`. Os executores Node.js continuam em `.mjs`. O verificador exige que o CLI reconheça o comando, registre a tarefa local, conclua dois agentes distintos com os rótulos esperados e confirme a conclusão pelo mesmo ID. Um resultado textual isolado falha nessa verificação.
+
+#### Como validar a instalação
+
+```bash
+node src/validate.mjs
+node src/validate.mjs --live
+```
+
+A primeira linha roda os testes locais e verifica se os dois perfis publicados e o arquivo gerado estão sincronizados. A segunda usa a conta selecionada e um cenário sintético com um candidato. O teste confere diagnóstico, delegação, validação MCP e concordância com a decisão final. Em seguida verifica a execução do workflow. O custo depende do provedor.
+
+Para o teste interativo, rode `node src/tuning.mjs teams` no Go. Depois de receber os dois pareceres e as confirmações, encerre com `/exit`. Use `node src/validate.mjs --team ID` com o ID da rodada. Se o líder responder com uma decisão vazia sem criar os colegas, o verificador recusa a rodada.
+
+#### Análise individual
+
+```bash
+node src/tuning.mjs plan --deep --solo
+```
+
+O cliente recebe os dados diretamente, sem MCP ou delegação, com até três turnos principais. O preset Go individual usa `--bare`. Na versão testada esse parâmetro retirou a ferramenta necessária para a delegação. Por isso o fluxo padrão com revisores não o utiliza.
+
+### 5. Execute o tuning até o relatório final
+
+`apply` mede novamente e solicita uma decisão para o estado atual. Ele não reproduz cegamente um plano antigo. Se já conhece o ambiente, pode ir direto ao `apply` com a chave carregada. A configuração é criada automaticamente quando ausente. No modo Go, use sempre o lançador para que o Claude receba a rota de API correta.
+
+Execute **apenas o bloco do seu sistema**. Para a primeira experiência, prefira o perfil padrão. Se já tem a medição inicial, vá ao passo 5.1 para o tuning profundo. Faça o teste com `--performance` em uma rodada separada.
+
+**Linux**
+
+```bash
+./tuning.sh apply --seconds 30
+```
+
+Se quiser comparar o perfil de alto desempenho disponível na distribuição, use `./tuning.sh apply --performance --seconds 30`. Em um desktop que realmente usa alimentação fixa, sem sensor de bateria nem de fonte, `export TUNING_FIXED_AC=1` permite declarar essa condição. Não use essa declaração em um notebook.
+
+Para testar exclusivamente a hipótese sobre swap, passe `--swappiness` sem `--performance`. Essa combinação mantém o perfil de energia. O exemplo abaixo parte de 60 e experimenta 50. Se a configuração original for outra, reavalie o alvo.
+
+```bash
+cat /proc/sys/vm/swappiness
+cat /proc/swaps
+sudo -v
+./tuning.sh apply --swappiness 50 --seconds 30
+```
+
+**macOS**
+
+```bash
+pmset -g custom
+sudo -v
+./tuning.sh apply --seconds 30
+```
+
+O `sudo -v` valida sua autorização antes da etapa automática e pode pedir a senha local. Somente comandos específicos usam `sudo -n`. Se a autorização expirar, o programa registra a falha. Não rode o Claude Code como root.
+
+**Windows · PowerShell sem elevação**
+
+```powershell
+powercfg /getactivescheme
+powercfg /list
+node src/tuning.mjs apply --seconds 30
+```
+
+Para experimentar o plano Alto Desempenho, se já existir, use `node src/tuning.mjs apply --performance --seconds 30`. Algumas máquinas exibem somente o plano Equilibrado. O laboratório não duplica planos para contornar essa limitação.
+
+Os sistemas podem exigir autenticação própria para uma operação privilegiada. O agente não pergunta qual comando executar. Se a política bloquear a alteração, investigue o motivo registrado em vez de ampliar o acesso do processo inteiro.
+
+### 5.1. Execute o modo profundo
+
+Comece com `plan` no ambiente real da carga. Troque por `apply` na rodada de aplicação. Por padrão, os dois comandos consultam o Claude Code. O `--deep` introduz os candidatos de kernel e memória e usa janelas de dez segundos quando a duração é omitida. O `--only` filtra a lista antes da consulta. Um filtro nunca força uma ação inelegível.
+
+**Linux e macOS**
+
+```bash
+./tuning.sh plan --deep --seconds 30 --job-mib 1536
+sudo -v
+./tuning.sh apply --deep --seconds 30 --job-mib 1536
+```
+
+**Windows em terminal comum**
+
+```powershell
+node src/tuning.mjs plan --deep --seconds 30 --job-mib 1536
+node src/tuning.mjs apply --deep --seconds 30 --job-mib 1536
+```
+
+Para validar hipóteses específicas, escolha uma linha. Os exemplos são simulações.
+
+```bash
+# Linux
+./tuning.sh plan --deep --only dirty_bg
+./tuning.sh plan --deep --only autogrupo
+./tuning.sh plan --deep --only swappiness
+./tuning.sh plan --deep --only page_cluster
+./tuning.sh plan --deep --maps 262144 --only mapas
+
+# macOS
+./tuning.sh plan --deep --only maxfiles
+```
+
+```powershell
+# Windows
+node src/tuning.mjs plan --deep --performance --only cpu_max_ac
+node src/tuning.mjs plan --deep --only compressao
+```
+
+**Quando uma operação exige administrador no Windows**, abra outro PowerShell com a autorização adequada. Confira primeiro o código local e a origem do clone. Não passe a chave da API para esse terminal. Restrinja a execução à hipótese escolhida.
+
+```powershell
+Set-Location "$HOME\devops\os-tuning\0001_tuning_so"
+node src/tuning.mjs plan --local --deep --only compressao --seconds 30
+```
+
+Depois de avaliar o resultado dessa simulação, a forma de aplicar a mesma regra é a seguinte.
+
+```powershell
+node src/tuning.mjs apply --local --deep --only compressao --seconds 30
+```
+
+`--local` desliga a consulta ao modelo e seleciona **todos os candidatos elegíveis após os filtros**. As verificações, a leitura posterior, o diário e o rollback continuam ativos. Use `--only` para conter o escopo. O executor volta a medir em cada chamada. Para restaurar um ajuste privilegiado, use o mesmo nível de autorização com `rollback ID`. O componente que chama o Claude recusa execução elevada.
+
+### 5.2. Experimente uma sessão com CPU e memória ajustadas
+
+Você pode fazer este teste independentemente de `apply` e sem credencial de API. Abra o terminal no projeto que pretende compilar.
+
+```bash
+"$HOME/devops/os-tuning/0001_tuning_so/tuning.sh" session --job-mib 1536 --seconds 10
+```
+
+No shell filho, confira os valores e execute a carga habitual. O comando `exit` encerra a experiência.
+
+```bash
+echo "$CMAKE_BUILD_PARALLEL_LEVEL"
+echo "$DOTNET_PROCESSOR_COUNT"
+echo "$GOMAXPROCS"
+ulimit -Sn
+exit
+```
+
+No Windows, faça o equivalente com o PowerShell.
+
+```powershell
+node "$HOME\devops\os-tuning\0001_tuning_so\src\tuning.mjs" session --job-mib 1536 --seconds 10
+```
+
+```powershell
+$env:CMAKE_BUILD_PARALLEL_LEVEL
+$env:DOTNET_PROCESSOR_COUNT
+$env:GOMAXPROCS
+exit
+```
+
+Repita com `--quiet` para avaliar a responsividade. Em Unix, se a medição apontar esgotamento de descritores, confira os limites com `ulimit -Sn` e `ulimit -Hn` antes de acrescentar `--nofile 4096`.
+
+A sessão herda o diretório de trabalho e abre um shell sem o perfil interativo habitual. O arquivo `sessao.json` registra os valores definidos. Fechar o shell preserva a configuração do terminal de origem. Processos que continuarem rodando em segundo plano mantêm os valores que receberam até terminarem.
+
+### 6. Leia o antes e o depois
+
+Uma execução de aplicação que chegou à gravação produz esta estrutura. Os identificadores usam UTC e um sufixo aleatório. Todos os IDs deste guia são fictícios.
+
+```text
+0001_tuning_so/
+├── .claude/
+│   └── settings.local.json
+└── .runs/
+    └── 20000101T120000Z-a1b2c3d4/
+        ├── antes.json
+        ├── plano.json
+        ├── rollback.json
+        ├── depois.json
+        └── RELATORIO.md
+```
+
+O que importa primeiro no relatório? Veja um exemplo didático de uma aplicação no Linux.
+
+| Indicador | Antes | Alvo | Depois |
+| --- | ---: | ---: | ---: |
+| energia | balanced | performance | performance |
+| cpu_pct | 82 | — | 84 |
+| disponivel_mib | 8192 | — | 8020 |
+| swap_mib | 512 | — | 512 |
+| swappiness | 60 | — | 60 |
+
+Podemos afirmar que o perfil mudou. Ainda falta saber se o build terminou mais rápido. Se a compilação continuar levando cinco minutos e a ventoinha ficar ligada o tempo todo, qual seria a justificativa para manter o perfil novo?
+
+Guarde o ID de `apply`. Cada `verify` e cada `rollback` produzem outro relatório para preservar o histórico.
+
+> [!TIP]
+> **Como compartilhar resultados sem expor a máquina**
+>
+> Copie apenas os indicadores relevantes para uma tabela e identifique os ambientes como Máquina A e Máquina B. Revise caminhos, nomes de usuário, nomes de host, URLs e IDs de execução antes de publicar. Mantenha `.runs/`, `.claude/settings.local.json`, credenciais e transcrições do terminal no computador de origem.
+
+### 7. Reinicie somente se fizer sentido
+
+O programa só faz a pergunta em um terminal interativo depois de aplicar pelo menos uma mudança, conferir o resultado e salvar o relatório. A trava de escrita desse clone continua ocupada durante a pergunta. Se a decisão foi manter os valores atuais, o fluxo termina no relatório.
+
+```text
+Relatório salvo. Salve seu trabalho. Reiniciar agora? [sim/N]
+```
+
+Somente a palavra `sim` solicita a reinicialização ao sistema. Salve o trabalho em todos os aplicativos antes de confirmar. Enter, `não`, `s` e ausência de terminal deixam a máquina ligada. Uma falha interrompe o fluxo antes dessa pergunta.
+
+Para uma execução em lote, defina `TUNING_NO_REBOOT=1` no ambiente. Isso também suprime a pergunta final. O programa não programa reinicializações futuras e não interfere nas políticas de atualização do sistema. A autorização do sistema continua necessária.
+
+Os ajustes propostos entram em vigor durante a execução. O reinício é opcional. A alteração de swappiness é temporária e pode desaparecer no próximo boot. Políticas de domínio e serviços de energia também podem restaurar outros valores. **Reiniciar não confirma o resultado.** Confira o que persistiu.
+
+### 8. Verifique e faça o rollback sem a API
+
+Volte ao mesmo clone e substitua o ID de exemplo pelo que aparece no relatório da aplicação. Execute `verify` para conferir. Use `rollback` somente se decidir desfazer.
+
+**Linux e macOS**
+
+```bash
+cd "$HOME/devops/os-tuning/0001_tuning_so"
+unset OPENCODE_API_KEY
+ID=20000101T120000Z-a1b2c3d4
+./tuning.sh verify "$ID"
+```
+
+```bash
+# Se o ajuste exigiu sudo, valide a autorização antes de voltar.
+sudo -v
+./tuning.sh rollback "$ID"
+```
+
+**Windows · PowerShell**
+
+```powershell
+Set-Location "$HOME\devops\os-tuning\0001_tuning_so"
+$env:OPENCODE_API_KEY = $null
+$execucao = '20000101T120000Z-a1b2c3d4'
+node src/tuning.mjs verify $execucao
+```
+
+```powershell
+node src/tuning.mjs rollback $execucao
+```
+
+O rollback percorre o registro na ordem inversa. Se encontrar o valor anterior, segue para o próximo item. Se encontrar o valor aplicado, tenta restaurar e reler. Um terceiro valor sugere que alguém alterou o parâmetro depois. O programa preserva essa decisão e aponta a pendência.
+
+Na falha de uma aplicação, o próprio executor tenta esse procedimento para os itens já registrados. Uma queda de energia ou o encerramento abrupto do processo pode impedir a reversão automática. Por isso o registro antecede cada alteração e o comando manual continua disponível. O arquivo é um histórico dos parâmetros tratados pelo laboratório. Mantenha seus backups normais da estação.
+
+### E se alguém copiar o diário errado?
+
+Imagine duas execuções na mesma máquina, no mesmo diretório e no mesmo dia. Você resolve comparar os resultados e, por engano, coloca o arquivo de rollback da segunda dentro da pasta da primeira. Conferir apenas o nome da máquina resolveria?
+
+Na versão 2 do diário, o executor cruza o ID, o host, o caminho do clone, os dados de antes, o plano e cada transição. Também recalcula a soma SHA-256. Se faltar um pedaço do JSON ou o arquivo pertencer a outra rodada, a operação para antes da escrita. A soma ajuda a detectar uma troca acidental. Ela não autentica o autor dos arquivos. Preserve o diretório de execução e os backups da estação.
+
+Para testar, entre na pasta do artigo e rode a suíte. Os testes de falha usam cópias temporárias com um sistema simulado. Dá para provocar uma falha logo depois da escrita, trocar dois diários e tentar o mesmo rollback duas vezes sem tocar no perfil real.
+
+```bash
+node --test tests/tuning.test.mjs
+```
+
+Também testamos o caminho do modelo. Um retorno bem escrito pode esconder uma etapa que o agente pulou. Com candidatos na mesa, o executor assistido exige o diagnóstico pelo MCP, o revisor de rollback concluído e a validação da mesma decisão que chegou no fim. Se qualquer uma dessas etapas faltar, o `apply` assistido para antes de alterar o sistema.
+
+### Teste de aplicação e rollback no Windows 11
+
+Para testar a reversão em uma máquina virtual, use uma carga temporária de CPU, bloqueie a solicitação de reinício e restrinja a escrita ao perfil de energia.
+
+```powershell
+$env:TUNING_NO_REBOOT = '1'
+powercfg /getactivescheme
+node src/tuning.mjs apply --deep --model glm-5.4 --performance --only energia --seconds 1
+```
+
+Na primeira rodada, com o DeepSeek, a CPU marcou 68,5% e havia 1.562 MiB disponíveis. O modelo preferiu preservar o perfil. Na segunda, com o GLM, a CPU estava em 77% e havia 2.021 MiB disponíveis. A decisão passou pelo revisor e o Windows aceitou a mudança de Equilibrado para Alto desempenho. São duas amostras diferentes, sem condições para comparar modelos. A janela curta serviu ao teste funcional.
+
+```powershell
+# Use o ID que o seu apply imprimiu.
+$idDaRodada = '20000101T120000Z-a1b2c3d4'
+node src/tuning.mjs verify $idDaRodada
+powercfg /getactivescheme
+node src/tuning.mjs rollback $idDaRodada
+powercfg /getactivescheme
+```
+
+A conferência encontrou Alto desempenho. A reversão recuperou o GUID do Equilibrado. O horário do último boot, a configuração DNS observada e o estado do agente SSH permaneceram iguais. A sonda passou de 354,7 para 309 MiB/s sob carga. O teste demonstrou aplicação e reversão. Para saber se a mudança vale a pena, ainda precisamos repetir a tarefa de trabalho sob condições comparáveis.
+
+### E se a carga terminar enquanto o modelo pensa?
+
+Na repetição do teste no Windows, a CPU marcou 77,5% e havia 2.611 MiB disponíveis. O GLM selecionou o ajuste, o subagente terminou a revisão e o MCP validou a decisão. Mesmo assim, o perfil continuou Equilibrado.
+
+O que aconteceu? A carga de teste tinha prazo para acabar. A janela solicitada era de um segundo, mas o intervalo entre as duas coletas chegou a 52 segundos. Depois da consulta ao modelo, a releitura local recusou o ajuste. A coleta final indicou 8% de CPU e o diário ficou sem itens.
+
+Na leitura do relatório, compare a carga inicial, o alvo e o estado final. A resposta do modelo, sozinha, teria levado à conclusão de que o perfil mudou.
+
+> [!IMPORTANT]
+> `TUNING_NO_REBOOT=1` bloqueia os pedidos de reinício do laboratório. O Windows Update pode solicitar uma reinicialização por conta própria. Antes de uma janela de manutenção, confira as atualizações pendentes. Compare o horário de boot antes e depois do teste e consulte o evento 1074 do log Sistema se houver um reinício planejado.
+
+## Como saber se vale a pena distribuir para o time?
+
+Comece com três máquinas, uma por sistema operacional, e uma tarefa cujo tempo incomode quem usa cada máquina. Para um desenvolvedor pode ser o build. Para quem trabalha com modelos locais pode ser o tempo até o primeiro token, usando o mesmo modelo, quantização, contexto e prompt.
+
+1. Fixe a versão do projeto e a carga de fundo. Separe execução fria de execução aquecida.
+2. Faça pelo menos cinco medições da tarefa original. Guarde a mediana e a dispersão.
+3. Mude um parâmetro por vez. Repita as medições na mesma condição de alimentação.
+4. Restaure a configuração original e repita o teste. Se o ganho permanecer depois da reversão, investigue o aquecimento do cache e as demais variáveis.
+5. Registre o custo. Temperatura, ruído, autonomia e capacidade de continuar trabalhando durante o build também entram na decisão.
+
+Um teste útil para a equipe é interromper a segunda alteração em uma simulação e verificar a primeira. O laboratório inclui esse cenário em [tests/tuning.test.mjs](../tests/tuning.test.mjs). Rode `node --test tests/tuning.test.mjs` na pasta do artigo. Os testes usam comandos simulados. O [guia operacional](../README.md) cobre falhas de autenticação, permissão, recuperação e conferência.
+
+## E os 5,5% do início do artigo?
+
+A primeira medição teria rendido um ótimo título e uma péssima justificativa para alterar todas as estações de uma equipe.
+
+Quando alguém disser que a máquina ficou mais rápida depois do tuning, abra o relatório. Identifique o parâmetro alterado, volte ao valor anterior e repita o trabalho que estava lento.
+
+**Se você não consegue reproduzir a lentidão, como vai reproduzir a melhoria?**
+
+---
+
+## Referências
+
+- [Skills e comandos](https://code.claude.com/docs/en/skills) · [Subagentes](https://code.claude.com/docs/en/sub-agents) · [Equipes experimentais](https://code.claude.com/docs/en/agent-teams)
+- [Linux · indicadores de pressão](https://docs.kernel.org/accounting/psi.html) · [Escalonamento de processos](https://man7.org/linux/man-pages/man7/sched.7.html)
+- [Microsoft · MMAgent](https://learn.microsoft.com/en-us/powershell/module/mmagent/enable-mmagent) · [Estado máximo do processador](https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/options-for-perf-state-engine-maxperformance)
+- [Apple · limites por processo](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/setrlimit.2.html)
+- [OpenCode Console e Claude Code](https://opencode.ai/docs/console/harnesses/claude-code/) · [Modelos e plano Go](https://opencode.ai/docs/console/go/)
+- [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) · [Metas com /goal](https://code.claude.com/docs/en/goal) · [Configurações locais](https://code.claude.com/docs/en/settings)
+- [Linux Kernel · memória virtual e swappiness](https://docs.kernel.org/admin-guide/sysctl/vm.html#swappiness)
+- [Microsoft Learn · powercfg](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options) · [Arquivo de paginação](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/introduction-to-the-page-file)
+- [Apple · Monitor de Atividade](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac) · [Modos de energia](https://support.apple.com/en-us/101613)
+
+[Voltar ao índice de laboratórios](../../README.md)
+
+#DevOps #Infraestrutura #Windows #Linux #macOS #ClaudeCode #OpenCode #DeepSeek #Performance
