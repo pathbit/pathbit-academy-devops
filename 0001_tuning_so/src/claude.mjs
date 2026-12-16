@@ -27,11 +27,12 @@ import {
     hasProviderFile,
 } from "./provider.mjs";
 
+// Prioridade do preset por alias: Fable, Opus, Sonnet e Haiku.
 export const models = [
-    "deepseek-v4.1-flash",
-    "glm-5.4",
-    "qwen4-max",
     "kimi-k3.1-pro",
+    "qwen4-max",
+    "glm-5.4",
+    "deepseek-v4.1-flash",
 ];
 const root = join(import.meta.dirname, ".."),
     file = join(root, ".claude", "settings.local.json");
@@ -47,10 +48,10 @@ function previous(provider, model) {
         check(models.includes(model), "Modelo Go fora da lista.");
         Object.assign(env, {
             ANTHROPIC_MODEL: model,
-            ANTHROPIC_DEFAULT_HAIKU_MODEL: models[0],
-            ANTHROPIC_DEFAULT_SONNET_MODEL: models[1],
-            ANTHROPIC_DEFAULT_OPUS_MODEL: models[2],
-            CLAUDE_CODE_SUBAGENT_MODEL: models[3],
+            ANTHROPIC_DEFAULT_HAIKU_MODEL: models[3],
+            ANTHROPIC_DEFAULT_SONNET_MODEL: models[2],
+            ANTHROPIC_DEFAULT_OPUS_MODEL: models[1],
+            CLAUDE_CODE_SUBAGENT_MODEL: models[0],
             CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1",
             CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT: "1",
         });
@@ -94,13 +95,18 @@ export const teamTools = [
 ];
 export function config(provider = "claude", model = models[0], mapping) {
     const settings = previous(provider, model);
-    if (provider === "go")
-        settings.env.ANTHROPIC_DEFAULT_FABLE_MODEL = models[3];
-    if (provider === "api" && mapping) {
-        const list = distribute(mapping.join(","));
+    if (provider === "go" || (provider === "api" && mapping)) {
+        const list = provider === "go" ? models : distribute(mapping.join(","));
+        settings.env = previous("claude").env;
+        if (provider === "api") settings.env.TUNING_PROVIDER = "api";
+        settings.env.ANTHROPIC_MODEL = provider === "go" ? model : list[0];
         aliases.forEach((name, i) => (settings.env[name] = list[i]));
-        settings.env.ANTHROPIC_MODEL = list[0];
         settings.env.CLAUDE_CODE_SUBAGENT_MODEL = list[2];
+        if (provider === "go") {
+            settings.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL = "1";
+            settings.env.CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT =
+                "1";
+        }
     }
     settings.disableWorkflows = false;
     settings.env.CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS = "2";
@@ -127,6 +133,45 @@ export function profile(provider, model, mapping) {
         "Preset divergente. Confira os modelos, o workflow e as permissões.",
     );
     return config(provider, model, mapping);
+}
+export function setup() {
+    const dir = join(root, ".claude");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    check(
+        realpathSync(dir) === dir && !lstatSync(dir).isSymbolicLink(),
+        "Pasta .claude redirecionada.",
+    );
+    const local = join(dir, "provider.local.env"),
+        template = join(dir, "provider.env.example");
+    for (const target of [file, local]) {
+        const stat = lstatSync(target, { throwIfNoEntry: false });
+        check(
+            !stat ||
+                (stat.isFile() &&
+                    stat.nlink === 1 &&
+                    realpathSync(target) === target),
+            "Arquivo local redirecionado ou inválido.",
+        );
+    }
+    if (!existsSync(local)) {
+        check(
+            realpathSync(template) === template && lstatSync(template).isFile(),
+            "Confira provider.env.example.",
+        );
+        writeFileSync(local, readFileSync(template), {
+            flag: "wx",
+            mode: 0o600,
+            flush: true,
+        });
+        console.log("Criado · .claude/provider.local.env");
+    } else console.log("Preservado · .claude/provider.local.env");
+    if (!existsSync(file)) {
+        configure({ mode: "init" });
+        console.log("Criado · .claude/settings.local.json");
+    } else console.log("Preservado · .claude/settings.local.json");
+    console.log(
+        "Após editar provider.local.env, rode node src/tuning.mjs init e node src/tuning.mjs doctor.",
+    );
 }
 export function configure(o) {
     const dir = join(root, ".claude");
@@ -235,7 +280,9 @@ export function configure(o) {
     const model =
         provider === "go"
             ? o.model ||
-              (saved === "go" && existing.env.ANTHROPIC_MODEL) ||
+              (o.mode !== "init" &&
+                  saved === "go" &&
+                  existing.env.ANTHROPIC_MODEL) ||
               models[0]
             : provider === "api"
               ? o.model || mapping[0]
@@ -266,9 +313,12 @@ export function configure(o) {
             ["claude", "go"].some((p) =>
                 models.some((m) => {
                     const legacy = config(p, m);
+                    if (p === "go")
+                        legacy.env.CLAUDE_CODE_SUBAGENT_MODEL = models[0];
+                    const prior = structuredClone(legacy);
                     delete legacy.env.ANTHROPIC_DEFAULT_FABLE_MODEL;
-                    return [config(p, m), legacy, previous(p, m)].some((x) =>
-                        isDeepStrictEqual(existing, x),
+                    return [config(p, m), prior, legacy, previous(p, m)].some(
+                        (x) => isDeepStrictEqual(existing, x),
                     );
                 }),
             ) ||

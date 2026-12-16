@@ -21,16 +21,16 @@ export function distribute(csv) {
                     /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$/.test(id) &&
                     !/^(oc_sk_|sk-|sk_)/i.test(id),
             ),
-        "Informe de 1 a 4 modelos em --models ou ANTHROPIC_MODELS, separados por vírgula.",
+        "Informe de 1 a 4 modelos em --models ou ANTHROPIC_MODELS, separados por vírgula, do mais inteligente ao menos inteligente.",
     );
     return ids.length === 4 ? ids : [ids[0], ids[0], ids.at(-1), ids.at(-1)];
 }
 export function hasProviderFile() {
-    return !!lstatSync(path, { throwIfNoEntry: false });
+    return providerSource() !== process.env;
 }
-export function providerSource() {
+function localConfig() {
     const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (!stat) return process.env;
+    if (!stat) return {};
     check(
         stat.isFile() &&
             stat.nlink === 1 &&
@@ -52,11 +52,31 @@ export function providerSource() {
                 "ANTHROPIC_AUTH_TOKEN",
                 "ANTHROPIC_BASE_URL",
                 "ANTHROPIC_MODELS",
+                "TUNING_NO_REBOOT",
             ].includes(k),
         ),
         "Variável desconhecida em provider.local.env.",
     );
     return data;
+}
+export function providerSource() {
+    const { TUNING_NO_REBOOT, ...api } = localConfig();
+    return Object.values(api).some((s) => s.trim()) ? api : process.env;
+}
+export function blocksRestart(...values) {
+    // Uma restrição de qualquer origem prevalece. Só um zero explícito libera a pergunta.
+    const flags = values.filter((v) => v !== undefined);
+    return flags.length === 0 || flags.some((v) => v !== "0");
+}
+export function restartBlocked() {
+    try {
+        return blocksRestart(
+            process.env.TUNING_NO_REBOOT,
+            localConfig().TUNING_NO_REBOOT,
+        );
+    } catch {
+        return true;
+    }
 }
 export function apiCredentials(source) {
     const raw = source.ANTHROPIC_BASE_URL?.trim();

@@ -11,7 +11,12 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { admin, check, so } from "./system.mjs";
 import { configure, skills } from "./claude.mjs";
-import { aliases, roles, hasProviderFile } from "./provider.mjs";
+import {
+    aliases,
+    roles,
+    hasProviderFile,
+    restartBlocked,
+} from "./provider.mjs";
 
 const root = join(import.meta.dirname, "..");
 function cli(command, args, hint) {
@@ -84,6 +89,11 @@ export function doctor({ local }) {
                 "Confira o .gitignore e o índice para " + f + ".",
             );
     }
+    console.log(
+        restartBlocked()
+            ? "TUNING_NO_REBOOT=1 · reinício bloqueado"
+            : "TUNING_NO_REBOOT=0 · confirmação humana obrigatória",
+    );
     console.log("Perfil · " + cfg.provider + " · " + cfg.model);
     if (cfg.provider !== "claude") {
         console.log(

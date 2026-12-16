@@ -74,7 +74,7 @@ export function canRestart({
         mode === "apply" &&
         tty === true &&
         !isolated &&
-        !disabled &&
+        disabled === false &&
         owns === true &&
         changes > 0 &&
         !interrupted

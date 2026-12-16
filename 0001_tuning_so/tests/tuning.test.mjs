@@ -749,11 +749,13 @@ test("Reinício só fica disponível com trava própria e alteração concluída
         tty: true,
         owns: true,
         changes: 1,
+        disabled: false,
     };
     assert.ok(canRestart(ok));
     for (const diff of [
         { owns: false },
         { disabled: true },
+        { disabled: undefined },
         { mode: "rollback" },
         { ok: false },
         { changes: 0 },
@@ -795,7 +797,11 @@ function fixture(t, overrides = {}) {
         recursive: true,
     });
     mkdirSync(join(cwd, ".claude"));
-    for (const file of ["settingsoc.json", "settings-claude.json"])
+    for (const file of [
+        "settingsoc.json",
+        "settings-claude.json",
+        "provider.env.example",
+    ])
         cpSync(
             join(import.meta.dirname, "../.claude", file),
             join(cwd, ".claude", file),
@@ -1250,10 +1256,138 @@ test("Pré-voo local só consulta versões, preserva settings e rejeita trava", 
 test("API genérica sem modelo não inicia e o preset Go anterior pode ser migrado", (t) => {
     const { cwd, cli } = fixture(t, { ...external, ANTHROPIC_MODELS: "" });
     assert.equal(cli("init", "--provider", "api").status, 1);
-    const old = config("go");
+    const old = config("go", "deepseek-v4.1-flash");
+    old.env.CLAUDE_CODE_SUBAGENT_MODEL = "kimi-k3.1-pro";
     delete old.env.ANTHROPIC_DEFAULT_FABLE_MODEL;
     const f = join(cwd, ".claude", "settings.local.json");
     writeFileSync(f, JSON.stringify(old));
     assert.equal(cli("init", "--provider", "claude").status, 0);
     assert.deepEqual(JSON.parse(readFileSync(f)), profile("claude"));
+});
+
+import { statSync } from "node:fs";
+test("setup cria os dois arquivos, mantém a assinatura e preserva edições", (t) => {
+    const { cwd, cli } = fixture(t);
+    const p = join(cwd, ".claude", "provider.local.env"),
+        s = join(cwd, ".claude", "settings.local.json");
+    assert.equal(cli("setup").status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(s)), profile("claude"));
+    if (process.platform !== "win32")
+        for (const f of [p, s]) assert.equal(statSync(f).mode & 0o077, 0);
+    assert.equal(cli("init").status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(s)), profile("claude"));
+    const data =
+        "ANTHROPIC_AUTH_TOKEN=valor-oculto\nANTHROPIC_BASE_URL=" + goURL;
+    writeFileSync(p, data);
+    writeFileSync(s, '{"custom":true}');
+    const r = cli("setup");
+    assert.equal(r.status, 0);
+    assert.doesNotMatch(r.stdout + r.stderr, /valor-oculto/);
+    assert.equal(readFileSync(s, "utf8"), '{"custom":true}');
+    assert.equal(readFileSync(p, "utf8"), data);
+    assert.ok(!existsSync(join(cwd, ".runs")));
+});
+test("setup cria somente o arquivo ausente e recusa links ou opções", (t) => {
+    const { cwd, cli } = fixture(t);
+    const p = join(cwd, ".claude", "provider.local.env"),
+        s = join(cwd, ".claude", "settings.local.json");
+    assert.equal(cli("setup", "--seconds", "1").status, 1);
+    assert.ok(!existsSync(p));
+    const data =
+        "ANTHROPIC_AUTH_TOKEN=valor-oculto\nANTHROPIC_BASE_URL=" + goURL;
+    writeFileSync(p, data, { mode: 0o600 });
+    assert.equal(cli("setup").status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(s)), profile("go"));
+    assert.equal(readFileSync(p, "utf8"), data);
+    linkSync(p, join(cwd, "copia"));
+    assert.equal(cli("setup").status, 1);
+    assert.equal(readFileSync(p, "utf8"), data);
+});
+test("OpenCode ordena os aliases e começa pelo primeiro após migrar", (t) => {
+    const { cwd, cli } = fixture(t, { ...external, ANTHROPIC_BASE_URL: goURL });
+    const f = join(cwd, ".claude", "settings.local.json");
+    const old = config("go", "deepseek-v4.1-flash");
+    old.env.CLAUDE_CODE_SUBAGENT_MODEL = "kimi-k3.1-pro";
+    writeFileSync(f, JSON.stringify(old));
+    assert.equal(cli("init", "--provider", "api").status, 0);
+    const { env } = JSON.parse(readFileSync(f));
+    assert.deepEqual(
+        aliases.map((k) => env[k]),
+        ["kimi-k3.1-pro", "qwen4-max", "glm-5.4", "deepseek-v4.1-flash"],
+    );
+    assert.equal(env.ANTHROPIC_MODEL, env.ANTHROPIC_DEFAULT_FABLE_MODEL);
+    assert.equal(
+        env.CLAUDE_CODE_SUBAGENT_MODEL,
+        env.ANTHROPIC_DEFAULT_SONNET_MODEL,
+    );
+});
+
+import { blocksRestart } from "../src/provider.mjs";
+test("Reinício bloqueado por omissão, erro e conflito entre terminal e arquivo", () => {
+    for (const [env, file] of [
+        [undefined, undefined],
+        ["1"],
+        [undefined, "1"],
+        ["1", "0"],
+        ["0", "1"],
+        ["0", ""],
+        ["0", "n"],
+        ["false"],
+        [" 0"],
+        ["00"],
+    ])
+        assert.equal(blocksRestart(env, file), true);
+    for (const values of [["0"], [undefined, "0"], ["0", "0"]])
+        assert.equal(blocksRestart(...values), false);
+});
+test("O arquivo de setup bloqueia reinício e permite definir API antes do init", (t) => {
+    const { cwd, cli } = fixture(t);
+    assert.equal(cli("setup").status, 0);
+    const p = join(cwd, ".claude", "provider.local.env");
+    const original = readFileSync(p, "utf8");
+    assert.match(original, /^TUNING_NO_REBOOT=1$/m);
+    const verify = (env) =>
+        spawnSync(
+            process.execPath,
+            [
+                "--input-type=module",
+                "-e",
+                'import {restartBlocked} from "./src/provider.mjs"; console.log(restartBlocked())',
+            ],
+            { cwd, encoding: "utf8", env },
+        ).stdout.trim();
+    const env = { ...process.env };
+    delete env.TUNING_NO_REBOOT;
+    assert.equal(verify(env), "true");
+    writeFileSync(
+        p,
+        original
+            .replace("TUNING_NO_REBOOT=1", "TUNING_NO_REBOOT=0")
+            .replace("ANTHROPIC_BASE_URL=", "ANTHROPIC_BASE_URL=" + goURL)
+            .replace("ANTHROPIC_API_KEY=", "ANTHROPIC_API_KEY=simulada"),
+    );
+    assert.equal(verify(env), "false");
+    assert.equal(verify({ ...env, TUNING_NO_REBOOT: "1" }), "true");
+    assert.equal(cli("init").status, 0);
+    assert.deepEqual(
+        JSON.parse(readFileSync(join(cwd, ".claude", "settings.local.json"))),
+        profile("go"),
+    );
+});
+
+test("Guias separam criação, configuração, validação e inferência", () => {
+    for (const f of ["README.md", "article/ARTICLE.md", "CLAUDE-CODE.md"]) {
+        const guide = readFileSync(join(import.meta.dirname, "..", f), "utf8");
+        const setup = guide.indexOf("node src/tuning.mjs setup");
+        const keys = guide.indexOf("ANTHROPIC_API_KEY=");
+        const init = guide.indexOf(
+            "node src/tuning.mjs init\nnode src/tuning.mjs doctor --local\nnode src/validate.mjs",
+        );
+        assert.ok(setup >= 0 && setup < keys && keys < init, f);
+        assert.ok(guide.slice(setup, init).includes("TUNING_NO_REBOOT=1"));
+        assert.doesNotMatch(
+            guide.slice(0, init).replaceAll("plan --local", "simulação local"),
+            /node src\/(?:tuning\.mjs (plan|teams|workflow|apply)|validate\.mjs --live)/,
+        );
+    }
 });

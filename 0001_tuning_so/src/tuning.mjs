@@ -32,7 +32,8 @@ import {
     budget,
 } from "./policy.mjs";
 import { journal, validateJournal, canRestart } from "./journal.mjs";
-import { configure, ask } from "./claude.mjs";
+import { restartBlocked } from "./provider.mjs";
+import { configure, ask, setup } from "./claude.mjs";
 
 const root = join(import.meta.dirname, ".."),
     runs = join(root, ".runs"),
@@ -41,7 +42,7 @@ const host = createHash("sha256")
     .update(hostname() + "|" + so + "|" + root)
     .digest("hex");
 const describe =
-    "node src/tuning.mjs init|doctor|audit|plan|apply|teams|workflow|session|verify ID|rollback ID [--deep] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
+    "node src/tuning.mjs setup|init|doctor|audit|plan|apply|teams|workflow|session|verify ID|rollback ID [--deep] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
 function parse() {
     const argspec = {};
     for (const k of ["deep", "local", "quiet", "performance", "solo", "help"])
@@ -78,6 +79,7 @@ function parse() {
     const [mode = "audit", run] = p;
     check(
         [
+            "setup",
             "init",
             "doctor",
             "audit",
@@ -97,6 +99,11 @@ function parse() {
             : p.length <= 1,
         "Confira o ID de execução.",
     );
+    if (mode === "setup")
+        check(
+            tokens.every((t) => t.kind !== "option"),
+            "setup não recebe opções.",
+        );
     const num = (k, min, max, ok = true) => {
         if (v[k] === undefined) return;
         check(
@@ -341,6 +348,7 @@ async function main() {
         !remote || !["apply", "rollback"].includes(o.mode),
         "Sessão SSH detectada. Use audit ou plan e faça a alteração no console local.",
     );
+    if (o.mode === "setup") return setup();
     if (o.mode === "doctor") {
         const { doctor } = await import("./doctor.mjs");
         return doctor(o);
@@ -354,6 +362,7 @@ async function main() {
         );
         return;
     }
+    const noReboot = o.mode !== "apply" || restartBlocked();
     dir(runs);
     const id =
             new Date().toISOString().slice(0, 19).replace(/[-:]/g, "") +
@@ -540,7 +549,7 @@ async function main() {
                 mode: o.mode,
                 tty: process.stdin.isTTY,
                 isolated: info.before.isolado,
-                disabled: process.env.TUNING_NO_REBOOT === "1",
+                disabled: noReboot || restartBlocked(),
                 owns: owns(),
                 changes: Object.keys(rows).length,
                 interrupted,
