@@ -325,6 +325,57 @@ export async function restore(rows, io) {
     }
     return pending;
 }
+// A última leitura verifica todos os itens juntos, inclusive os que falharam
+// durante a reversão. O plano identifica lacunas, nunca autoriza uma escrita.
+export function checkRollback(rows, planned, current, restored) {
+    const items = [];
+    let changed = 0,
+        unchanged = 0;
+    for (const name of planned) {
+        const item = Object.hasOwn(rows, name) ? rows[name] : undefined;
+        const value = current?.[name];
+        let status;
+        if (!item) status = "Pendente · sem registro no diário";
+        else if (value == null)
+            status = "Pendente · leitura final indisponível";
+        else {
+            try {
+                context(current, name, item);
+                if (value === item.antes) {
+                    if (restored.has(name)) {
+                        status = "Restaurado";
+                        changed++;
+                    } else {
+                        status = "Já estava no valor original";
+                        unchanged++;
+                    }
+                } else if (value === item.alvo) {
+                    status = "Pendente · alvo do apply ainda ativo";
+                } else {
+                    status = "Pendente · valor diferente do original e do alvo";
+                }
+            } catch {
+                status = "Pendente · contexto do ajuste mudou";
+            }
+        }
+        items.push({
+            name,
+            original: item?.antes,
+            target: item?.alvo,
+            value,
+            status,
+        });
+    }
+    const pending = items.length - changed - unchanged;
+    return {
+        ok: pending === 0,
+        items,
+        summary: items.length
+            ? `Restaurados ${changed} · já no valor original ${unchanged} · pendentes ${pending} · total ${items.length}`
+            : "O apply não selecionou ajustes. Nada a restaurar.",
+    };
+}
+
 export function budget(s, job = 1024, environment = process.env) {
     let free =
         s.disponivel_mib ??

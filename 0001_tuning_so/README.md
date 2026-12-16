@@ -277,7 +277,19 @@ Quando há ajustes registrados no diário, a última linha do `validate` mostra 
 node src/tuning.mjs rollback 20000101T120000Z-a1b2c3d4
 ```
 
-Abra o novo relatório e compare os valores restaurados com a coluna anterior à aplicação. Se outro programa alterou um valor, o executor preserva a mudança e identifica a pendência. Mantenha a pasta `.runs`. Depois de reverter, o `validate` original pode apontar divergência, pois ainda compara com o alvo do `apply`.
+#### Como saber se o rollback deu certo?
+
+**A conferência é automática.** O `rollback` lê novamente os parâmetros ao final e compara cada valor com o que foi registrado antes do `apply`. O terminal mostra o resumo e cada ajuste. Abra **Verificação automática do rollback** em `RELATORIO.md` ou `RELATORIO.html` para comparar o valor original, o alvo do `apply` e a leitura final.
+
+| Resultado | O que aconteceu |
+| --- | --- |
+| Restaurado | O executor restaurou o parâmetro e confirmou o valor original na leitura final. |
+| Já estava no valor original | O parâmetro já tinha voltado ao valor anterior. O executor evitou uma nova escrita. |
+| Pendente | O valor divergiu, o contexto mudou, faltou um registro ou a leitura final falhou. Confira o motivo indicado para o ajuste. |
+
+Se outro processo escolheu um terceiro valor, o executor o preserva. Com pendências, o comando retorna código `1`. Depois de verificar a causa, você pode repetir o `rollback` com o mesmo ID do `apply`. Mantenha a pasta `.runs` e use o mesmo clone e a mesma máquina, inclusive se entrar por uma nova sessão SSH.
+
+A conferência cobre os parâmetros do tuning. CPU, memória livre e vazão variam com a carga. **Não é preciso rodar `validate` após o rollback.** Esse comando compara o estado atual com os alvos do `apply` e pode indicar divergência justamente porque a reversão deu certo.
 
 ## Referência e opções avançadas
 
@@ -551,7 +563,7 @@ Depois de revisar, substitua `plan` por `apply` para aplicar. **`--local` seleci
 | `apply` | Faz nova coleta, consulta o modelo, valida e aplica. Pode terminar sem alteração. |
 | `audit` ou sem argumentos | Duas coletas locais e um relatório. Dispensa Claude e chave. |
 | `validate [ID]` | Compara os valores atuais com os alvos do último `apply` deste terminal ou da execução indicada. |
-| `rollback ID` | Confere o estado, tenta restaurar em ordem inversa e grava um novo relatório. |
+| `rollback ID` | Restaura em ordem inversa, confere os valores originais e detalha as pendências. |
 | `teams` | Abre o Claude Code em modo interativo com a skill principal. |
 | `workflow` | Executa `/tuning-review` com duas revisões e confere a conclusão da tarefa. Sem aplicação. |
 | `session` | Abre um shell filho com orçamento de CPU e memória. Saia com `exit`. |

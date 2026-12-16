@@ -33,6 +33,7 @@ import {
     reasons,
     apply,
     restore,
+    checkRollback,
     context,
     budget,
 } from "./policy.mjs";
@@ -99,7 +100,7 @@ function parse() {
             "validate [ID] confere os valores atuais contra os alvos do último apply neste terminal. Use o ID para outra execução. Exibe a comparação do apply em RELATORIO.md e RELATORIO.html, sem alterar o sistema ou chamar a IA.",
         );
         console.log(
-            "SSH e VS Code Remote SSH permitem apply e rollback ID. O reinício fica bloqueado em sessões remotas detectadas. --local dispensa a IA.",
+            "SSH e VS Code Remote SSH permitem apply e rollback ID sem reiniciar. O rollback confere os valores originais automaticamente. --local dispensa a IA.",
         );
         process.exit(0);
     }
@@ -315,7 +316,7 @@ function load(run, terminal) {
                 review.terminal === terminal,
             "O apply pertence a outra sessão. Informe o ID explicitamente para conferi-lo.",
         );
-    return { before, rows, total: Object.keys(review.plano).length };
+    return { before, rows, planned: Object.keys(review.plano) };
 }
 
 function validateTargets(rows, total, current) {
@@ -377,8 +378,34 @@ function report(o, id, info) {
         `**${o.mode}** · ${state}`,
         "",
     ];
-    if (info.remote) out.push("Sessão remota · reinício bloqueado.", "");
+    if (info.remote)
+        out.push(
+            "Sessão remota · apply e rollback permitidos · sem reinício.",
+            "",
+        );
     if (info.comparison) out.push(...comparisonLines(info.comparison));
+    if (info.rollback) {
+        const { items, summary } = info.rollback;
+        out.push(
+            "## Verificação automática do rollback",
+            "",
+            "Aplicação original · " + (o.run || id),
+            "",
+            summary,
+            "",
+        );
+        if (items.length)
+            out.push(
+                "| Ajuste | Antes do apply | Alvo do apply | Após rollback | Resultado |",
+                "|---|---:|---:|---:|---|",
+                ...items.map(
+                    ({ name, original, target, value, status }) =>
+                        `| ${name} | ${original ?? "—"} | ${target ?? "—"} | ${value ?? "—"} | ${status} |`,
+                ),
+                "",
+            );
+        out.push("## Medições durante a execução", "");
+    }
     if (info.validation) {
         const { summary, lines } = info.validation;
         out.push(
@@ -442,10 +469,11 @@ function report(o, id, info) {
     }
     if (b.isolado)
         out.push("Ambiente isolado detectado. Alterações globais bloqueadas.");
-    if (b.tomada !== true) out.push("Tomada não confirmada.");
-    if (b.cpu_pct < 50)
+    if (o.mode !== "rollback" && b.tomada !== true)
+        out.push("Tomada não confirmada.");
+    if (o.mode !== "rollback" && b.cpu_pct < 50)
         out.push("CPU abaixo de 50%. Perfil de energia preservado.");
-    if (so === "macos" && b.pressao_vm !== 1)
+    if (o.mode !== "rollback" && so === "macos" && b.pressao_vm !== 1)
         out.push(
             "Pressão de memória fora do critério ou sem leitura. Confira o Monitor de Atividade.",
         );
@@ -496,6 +524,16 @@ function report(o, id, info) {
             "",
             ...info.next.commands.map((command) => "    " + command),
         );
+    if (o.mode === "rollback") {
+        if (info.rollback && !info.rollback.ok)
+            out.push(
+                "",
+                "Confira as pendências antes de repetir a reversão da mesma aplicação.",
+                "",
+                "    " + rollbackCommand(o.run),
+            );
+        return out.join("\n") + "\n";
+    }
     out.push("", "## Conferência e rollback", "");
     if (session)
         out.push(
@@ -595,10 +633,12 @@ async function main() {
         };
         process.stdout.on("error", disconnected);
         process.stderr.on("error", disconnected);
-        console.log("Sessão remota · reinício bloqueado.");
+        console.log(
+            "Sessão remota · apply e rollback permitidos · sem reinício.",
+        );
     }
     console.log("Execução", id);
-    if (o.mode === "validate") console.log("Aplicação selecionada · " + o.run);
+    if (o.run) console.log("Aplicação selecionada · " + o.run);
     const owns = () =>
         locked &&
         lstatSync(lock, { throwIfNoEntry: false })?.isFile() &&
@@ -631,6 +671,22 @@ async function main() {
         plan: {},
         state: "Incompleta",
     };
+    async function revert(entries, planned) {
+        const restored = new Set();
+        await restore(entries, {
+            ...io,
+            change(key, ...args) {
+                io.change(key, ...args);
+                restored.add(key);
+            },
+        });
+        try {
+            info.after = await sample(o.mode === "rollback" ? o.seconds : 0);
+        } catch {
+            info.after = {};
+        }
+        info.rollback = checkRollback(entries, planned, info.after, restored);
+    }
     let history;
     let locked = false,
         rows = {},
@@ -696,16 +752,10 @@ async function main() {
             } else if (o.run) {
                 history = load(o.run, automatic ? terminal : undefined);
                 rows = history.rows;
-                if (o.mode === "validate") info.total = history.total;
+                if (o.mode === "validate") info.total = history.planned.length;
                 for (const [k, v] of Object.entries(rows))
                     info.plan[k] = o.mode === "rollback" ? v.antes : v.alvo;
-                if (o.mode === "rollback") {
-                    const pending = await restore(rows, io);
-                    check(
-                        !pending.length,
-                        "Rollback pendente · " + pending.join(", "),
-                    );
-                }
+                if (o.mode === "rollback") await revert(rows, history.planned);
             } else if (
                 ["teams", "workflow", "plan", "apply"].includes(o.mode)
             ) {
@@ -727,7 +777,8 @@ async function main() {
                 save("plano", info.review);
                 if (o.mode === "apply") rows = await apply(b, info.plan, o, io);
             }
-            const after = (info.after = await sample(o.seconds));
+            if (!info.rollback) info.after = await sample(o.seconds);
+            const after = info.after;
             if (o.mode !== "apply") save("depois", after);
             if (o.mode === "validate") {
                 check(
@@ -737,6 +788,8 @@ async function main() {
                 );
                 info.validation = validateTargets(rows, info.total, after);
                 if (!info.validation.ok) process.exitCode = 1;
+            } else if (info.rollback) {
+                if (!info.rollback.ok) process.exitCode = 1;
             } else
                 for (const [k, item] of Object.entries(rows)) {
                     context(after, k, item);
@@ -770,7 +823,7 @@ async function main() {
                     history.before,
                     original,
                     o.mode,
-                    history.total > 0,
+                    history.planned.length > 0,
                 );
             } else if (["apply", "audit"].includes(o.mode))
                 info.comparison = comparison(
@@ -784,6 +837,9 @@ async function main() {
                     workflow: "Workflow concluído, sem escrita no SO",
                     teams: "Revisão interativa, sem escrita no SO",
                     plan: "Simulação sem escrita no SO",
+                    rollback: info.rollback?.ok
+                        ? "Rollback conferido"
+                        : "Rollback com pendências",
                     validate: info.validation?.ok
                         ? "Validação concluída"
                         : "Validação com pendências",
@@ -793,7 +849,7 @@ async function main() {
                 info.state += " sem alterações";
             info.next = nextSteps(o, id, reference);
             write(log, report(o, id, info));
-            ok = info.validation?.ok ?? true;
+            ok = info.validation?.ok ?? info.rollback?.ok ?? true;
         } catch (err) {
             delete info.next;
             delete info.comparison;
@@ -801,16 +857,16 @@ async function main() {
             if (o.mode === "apply" && locked && saved) {
                 try {
                     recovering = true;
-                    const pending = await restore(saved, io);
-                    info.state += pending.length
-                        ? " · rollback pendente em " + pending.join(", ")
-                        : " · estado anterior conferido";
+                    await revert(saved, Object.keys(info.plan));
+                    info.state += info.rollback.ok
+                        ? " · estado anterior conferido"
+                        : " · rollback com pendências";
                 } catch {
                     info.state += " · confira o diário manualmente";
                 }
             }
             try {
-                info.after = await sample(0);
+                if (!info.rollback) info.after = await sample(0);
                 save("depois", info.after);
             } catch {
                 info.after = {};
@@ -845,6 +901,13 @@ async function main() {
                 );
                 console.log(rollbackCommand(o.run));
             }
+        }
+        if (info.rollback) {
+            console.log(info.rollback.summary);
+            for (const { name, status, original, value } of info.rollback.items)
+                console.log(
+                    `${name} · ${status} · original ${original ?? "—"} · atual ${value ?? "—"}`,
+                );
         }
         const eligible = () =>
             canRestart({

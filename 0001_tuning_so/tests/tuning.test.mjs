@@ -471,7 +471,10 @@ for (const [state, env, key, target, extra] of [
                     m.read(base + "md"),
                     m.read(base + "html"),
                 ]) {
-                    assert.match(text, /Sessão remota · reinício bloqueado/);
+                    assert.match(
+                        text,
+                        /Sessão remota · apply e rollback permitidos · sem reinício/,
+                    );
                     assert.doesNotMatch(text, /sessao-privada/);
                     const validate = text.indexOf(
                         "node src/tuning.mjs validate " + id,
@@ -490,12 +493,96 @@ for (const [state, env, key, target, extra] of [
             const command = validation.stdout.trimEnd().split(/\r?\n/).at(-1);
             assert.equal(command, "node src/tuning.mjs rollback " + id);
             assert.equal(value(), target);
-            assert.equal(m.cli(...command.split(" ").slice(2)).status, 0);
+            const rollback = m.cli(...command.split(" ").slice(2));
+            assert.equal(rollback.status, 0, rollback.stdout);
+            assert.match(rollback.stdout, /Rollback conferido/);
+            assert.match(
+                rollback.stdout,
+                /Restaurados 1 · já no valor original 0 · pendentes 0/,
+            );
             assert.equal(value(), state[key]);
             assert.ok(!existsSync(join(m.cwd, "unexpected")));
         },
     );
 }
+test("Rollback remoto · preserva alteração externa e confirma o restante", (t) => {
+    const m = simulatedHost(t, mac, { SSH_CLIENT: "remoto" });
+    const apply = m.cli("apply", "--local", "--seconds", "0");
+    assert.equal(apply.status, 0, apply.stdout);
+    const id = runId(apply);
+    const current = () => JSON.parse(m.read("mock.json"));
+    assert.equal(current().maxfiles, 125000);
+    assert.equal(current().energia, 0);
+    m.write("mock.json", JSON.stringify({ ...current(), maxfiles: 135000 }));
+    const r = m.cli("rollback", id);
+    assert.equal(r.status, 1, r.stdout);
+    assert.equal(current().maxfiles, 135000);
+    assert.equal(current().energia, 1);
+    const dir = ".runs/" + runId(r) + "/";
+    for (const text of [
+        r.stdout,
+        m.read(dir + "RELATORIO.md"),
+        m.read(dir + "RELATORIO.html"),
+    ]) {
+        assert.ok(text.includes(id));
+        assert.match(
+            text,
+            /Restaurados 1 · já no valor original 0 · pendentes 1/,
+        );
+        assert.match(text, /Pendente · valor diferente do original e do alvo/);
+    }
+    assert.match(
+        m.read(dir + "RELATORIO.md"),
+        /\| maxfiles \| 100000 \| 125000 \| 135000 \| Pendente/,
+    );
+    m.write("mock.json", JSON.stringify({ ...current(), maxfiles: 125000 }));
+    const retry = m.cli("rollback", id);
+    assert.equal(retry.status, 0, retry.stdout);
+    assert.match(
+        retry.stdout,
+        /Restaurados 1 · já no valor original 1 · pendentes 0/,
+    );
+    assert.equal(current().maxfiles, 100000);
+    const again = m.cli("rollback", id);
+    assert.equal(again.status, 0);
+    assert.match(
+        again.stdout,
+        /Restaurados 0 · já no valor original 2 · pendentes 0/,
+    );
+});
+test("Rollback · detecta mudança após uma restauração individual confirmada", (t) => {
+    const m = simulatedHost(t, mac, { SSH_TTY: "tty" });
+    const id = runId(m.cli("apply", "--local", "--seconds", "0"));
+    m.write(
+        "src/system.mjs",
+        m
+            .read("src/system.mjs")
+            .replace("s[k]=v;", 's[k]=v;if(k==="energia")s.maxfiles=125000;'),
+    );
+    const r = m.cli("rollback", id);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stdout, /maxfiles · Pendente · alvo do apply ainda ativo/);
+    assert.match(r.stdout, /energia · Restaurado/);
+    assert.ok(!existsSync(join(m.cwd, ".runs/escrita.lock")));
+});
+test("Rollback · sem coleta final não declara sucesso", (t) => {
+    const m = simulatedHost(t);
+    const id = runId(m.apply());
+    m.write(
+        "src/system.mjs",
+        m
+            .read("src/system.mjs")
+            .replace(
+                "sample=snapshot;",
+                'sample=()=>{if(snapshot().energia===balanced)throw Error("coleta indisponível");return snapshot()};',
+            ),
+    );
+    const r = m.cli("rollback", id);
+    assert.equal(r.status, 1, r.stdout);
+    assert.equal(m.state(), balanced);
+    assert.match(r.stdout, /Pendente · leitura final indisponível/);
+    assert.doesNotMatch(r.stdout, /Rollback conferido/);
+});
 test("Audit independente orienta a usar o ID do apply", (t) => {
     const m = simulatedHost(t, linux, { SSH_CLIENT: "conexao" });
     const a = m.cli("audit", "--seconds", "0");
@@ -1801,6 +1888,9 @@ test("validate distingue plano vazio, diário parcial e execução alheia", (t) 
     assert.equal(pending.status, 1);
     assert.match(pending.stdout, /pendentes sem registro 1/);
     assert.doesNotMatch(pending.stdout, /tuning\.mjs rollback/);
+    const partial = m.cli("rollback", id);
+    assert.equal(partial.status, 1);
+    assert.match(partial.stdout, /Pendente · sem registro no diário/);
     assert.equal(m.state(), fast);
     const empty = runId(m.apply()),
         checked = m.cli("validate");
@@ -1808,6 +1898,9 @@ test("validate distingue plano vazio, diário parcial e execução alheia", (t) 
     assert.equal(checked.status, 0, checked.stdout);
     assert.match(checked.stdout, /Nada a validar/);
     assert.doesNotMatch(checked.stdout, /tuning\.mjs rollback/);
+    const emptyUndo = m.cli("rollback", empty);
+    assert.equal(emptyUndo.status, 0);
+    assert.match(emptyUndo.stdout, /Nada a restaurar/);
     assert.equal(m.cli("validate", runId(m.cli("audit"))).status, 1);
     assert.equal(m.state(), fast);
 });

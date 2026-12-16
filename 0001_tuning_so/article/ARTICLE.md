@@ -546,7 +546,19 @@ Quando há ajustes registrados no diário, a última linha do `validate` mostra 
 node src/tuning.mjs rollback 20000101T120000Z-a1b2c3d4
 ```
 
-Abra o novo relatório e compare os valores restaurados com a coluna anterior à aplicação. Se outro programa alterou um valor, o executor preserva a mudança e identifica a pendência. Mantenha a pasta `.runs`. Depois de reverter, o `validate` original pode apontar divergência, pois ainda compara com o alvo do `apply`.
+#### Como saber se o rollback deu certo?
+
+**A conferência é automática.** O `rollback` lê novamente os parâmetros ao final e compara cada valor com o que foi registrado antes do `apply`. O terminal mostra o resumo e cada ajuste. Abra **Verificação automática do rollback** em `RELATORIO.md` ou `RELATORIO.html` para comparar o valor original, o alvo do `apply` e a leitura final.
+
+| Resultado | O que aconteceu |
+| --- | --- |
+| Restaurado | O executor restaurou o parâmetro e confirmou o valor original na leitura final. |
+| Já estava no valor original | O parâmetro já tinha voltado ao valor anterior. O executor evitou uma nova escrita. |
+| Pendente | O valor divergiu, o contexto mudou, faltou um registro ou a leitura final falhou. Confira o motivo indicado para o ajuste. |
+
+Se outro processo escolheu um terceiro valor, o executor o preserva. Com pendências, o comando retorna código `1`. Depois de verificar a causa, você pode repetir o `rollback` com o mesmo ID do `apply`. Mantenha a pasta `.runs` e use o mesmo clone e a mesma máquina, inclusive se entrar por uma nova sessão SSH.
+
+A conferência cobre os parâmetros do tuning. CPU, memória livre e vazão variam com a carga. **Não é preciso rodar `validate` após o rollback.** Esse comando compara o estado atual com os alvos do `apply` e pode indicar divergência justamente porque a reversão deu certo.
 
 ## Referência e opções avançadas
 
@@ -1121,7 +1133,7 @@ node src/tuning.mjs validate $execucao
 node src/tuning.mjs rollback $execucao
 ```
 
-O rollback percorre o registro na ordem inversa. Se encontrar o valor anterior, segue para o próximo item. Se encontrar o valor aplicado, tenta restaurar e reler. Um terceiro valor sugere que alguém alterou o parâmetro depois. O programa preserva essa decisão e aponta a pendência.
+O rollback percorre o registro na ordem inversa. Depois da última tentativa, [confere automaticamente todos os parâmetros](#como-saber-se-o-rollback-deu-certo), inclusive se uma etapa falhou. Se encontrar o valor anterior, segue para o próximo item. Se encontrar o valor aplicado, tenta restaurar e reler. Um terceiro valor sugere que alguém alterou o parâmetro depois. O programa preserva essa decisão e aponta a pendência.
 
 Na falha de uma aplicação, o próprio executor tenta esse procedimento para os itens já registrados. Uma queda de energia ou o encerramento abrupto do processo pode impedir a reversão automática. Por isso o registro antecede cada alteração e o comando manual continua disponível. O arquivo é um histórico dos parâmetros tratados pelo laboratório. Mantenha seus backups normais da estação.
 
