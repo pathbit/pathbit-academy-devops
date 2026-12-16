@@ -230,7 +230,7 @@ Cada execução tem um ID próprio. Para localizar o último `apply`, o programa
 
 #### Como desfazer se necessário
 
-Se quiser desfazer, copie a linha de rollback do relatório ou substitua o ID do exemplo abaixo pelo **ID do `apply`**. Execute no mesmo clone e na mesma máquina. Se o ajuste exigiu `sudo`, renove a autorização com `sudo -v`.
+Quando há ajustes registrados no diário, a última linha do `validate` mostra o comando de `rollback` com o **ID do `apply`** já preenchido. A reversão é opcional. Se quiser desfazer os ajustes, copie essa linha do terminal ou do relatório. Se houver divergências, confira o relatório antes de prosseguir. Execute no mesmo clone e na mesma máquina. Se o ajuste exigiu `sudo`, renove a autorização com `sudo -v`. O exemplo abaixo usa um ID fictício.
 
 ```sh
 node src/tuning.mjs rollback 20000101T120000Z-a1b2c3d4

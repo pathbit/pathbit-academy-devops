@@ -485,8 +485,12 @@ for (const [state, env, key, target, extra] of [
                     } else assert.ok(!text.includes("validate " + runId(a)));
                 }
             }
-            assert.equal(m.cli("validate").status, 0);
-            assert.equal(m.cli("rollback", id).status, 0);
+            const validation = m.cli("validate");
+            assert.equal(validation.status, 0);
+            const command = validation.stdout.trimEnd().split(/\r?\n/).at(-1);
+            assert.equal(command, "node src/tuning.mjs rollback " + id);
+            assert.equal(value(), target);
+            assert.equal(m.cli(...command.split(" ").slice(2)).status, 0);
             assert.equal(value(), state[key]);
             assert.ok(!existsSync(join(m.cwd, "unexpected")));
         },
@@ -1764,12 +1768,18 @@ test("validate compara com o apply, registra divergências e preserva a máquina
                 " | Confirmado |",
         ),
     );
-    assert.ok(report(valid).includes("rollback " + id));
+    const undo = "node src/tuning.mjs rollback " + id;
+    assert.ok(valid.stdout.trimEnd().endsWith(undo));
+    assert.ok(report(valid).includes(undo));
+    assert.ok(
+        m.read(".runs/" + runId(valid) + "/RELATORIO.html").includes(undo),
+    );
     assert.equal(m.state(), fast);
     m.write("mock.json", JSON.stringify(win));
     const drift = m.cli("validate", id);
     assert.equal(drift.status, 1);
     assert.match(report(drift), /Divergente/);
+    assert.ok(drift.stdout.trimEnd().endsWith(undo));
     assert.equal(m.state(), balanced);
     assert.equal(report(applied), original);
     assert.equal(m.cli("validate").status, 1);
@@ -1790,12 +1800,14 @@ test("validate distingue plano vazio, diário parcial e execução alheia", (t) 
     const pending = m.cli("validate", id);
     assert.equal(pending.status, 1);
     assert.match(pending.stdout, /pendentes sem registro 1/);
+    assert.doesNotMatch(pending.stdout, /tuning\.mjs rollback/);
     assert.equal(m.state(), fast);
     const empty = runId(m.apply()),
         checked = m.cli("validate");
     assert.ok(checked.stdout.includes("Aplicação selecionada · " + empty));
     assert.equal(checked.status, 0, checked.stdout);
     assert.match(checked.stdout, /Nada a validar/);
+    assert.doesNotMatch(checked.stdout, /tuning\.mjs rollback/);
     assert.equal(m.cli("validate", runId(m.cli("audit"))).status, 1);
     assert.equal(m.state(), fast);
 });

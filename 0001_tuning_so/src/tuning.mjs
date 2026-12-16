@@ -342,6 +342,9 @@ function validateTargets(rows, total, current) {
         : "Nenhum ajuste selecionado na aplicação. Nada a validar.";
     return { ok: confirmed === total, summary, lines };
 }
+function rollbackCommand(applyId) {
+    return "node src/tuning.mjs rollback " + applyId;
+}
 function nextSteps(o, id, reference) {
     if (o.mode === "apply")
         return {
@@ -513,7 +516,7 @@ function report(o, id, info) {
             if (!info.next)
                 out.push("", "    node src/tuning.mjs validate " + ref);
         }
-        out.push("", "    node src/tuning.mjs rollback " + ref);
+        out.push("", "    " + rollbackCommand(ref));
     } else out.push("Sem ajuste de sistema registrado nesta execução.");
     return out.join("\n") + "\n";
 }
@@ -834,7 +837,15 @@ async function main() {
             console.log(info.next.title);
             for (const command of info.next.commands) console.log(command);
         }
-        if (info.validation) console.log(info.validation.summary);
+        if (info.validation) {
+            console.log(info.validation.summary);
+            if (Object.keys(rows).length) {
+                console.log(
+                    "Rollback opcional · para desfazer os ajustes registrados, execute",
+                );
+                console.log(rollbackCommand(o.run));
+            }
+        }
         const eligible = () =>
             canRestart({
                 ok,
