@@ -1,3 +1,9 @@
+import {
+    comparison,
+    comparisonLines,
+    htmlReport,
+    sampleDigest,
+} from "./report.mjs";
 import { parseArgs } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -84,10 +90,10 @@ function parse() {
     if (v.help) {
         console.log(describe);
         console.log(
-            "init → doctor → plan → apply → audit → validate. plan simula e apply refaz as medições antes de gravar. Ambos usam análise profunda e alto desempenho por padrão. --basic limita a análise. --no-performance preserva o perfil e o teto de CPU.",
+            "init → doctor → teste opcional (node src/validate.mjs) → plan → apply → audit → validate. plan simula e apply refaz as medições antes de gravar. Ambos usam análise profunda e alto desempenho por padrão. --basic limita a análise. --no-performance preserva o perfil e o teto de CPU.",
         );
         console.log(
-            "validate [ID] confere os valores atuais contra os alvos do último apply neste terminal. Use o ID para outra execução. Não altera o sistema nem chama a IA.",
+            "validate [ID] confere os valores atuais contra os alvos do último apply neste terminal. Use o ID para outra execução. Exibe a comparação do apply em RELATORIO.md e RELATORIO.html, sem alterar o sistema ou chamar a IA.",
         );
         process.exit(0);
     }
@@ -297,7 +303,7 @@ function load(run, terminal) {
                 review.terminal === terminal,
             "O apply pertence a outra sessão. Informe o ID explicitamente para conferi-lo.",
         );
-    return { rows, total: Object.keys(review.plano).length };
+    return { before, rows, total: Object.keys(review.plano).length };
 }
 
 function validateTargets(rows, total, current) {
@@ -332,6 +338,7 @@ function report(o, id, info) {
         `**${o.mode}** · ${state}`,
         "",
     ];
+    if (info.comparison) out.push(...comparisonLines(info.comparison));
     if (info.validation) {
         const { summary, lines } = info.validation;
         out.push(
@@ -410,7 +417,7 @@ function report(o, id, info) {
         out.push(
             "Compare o commit com o limite. As leituras de páginas podem incluir arquivos mapeados. Confira Get-MMAgent se a compressão estiver indisponível.",
         );
-    if (a.sha256_mib_s && b.sha256_mib_s)
+    if (!info.comparison && a.sha256_mib_s && b.sha256_mib_s)
         out.push(
             "",
             `Sonda SHA-256 de uma thread, variação ${((a.sha256_mib_s / b.sha256_mib_s - 1) * 100).toFixed(1)}%. Repita a carga antes de atribuir ganho.`,
@@ -524,7 +531,7 @@ async function main() {
         save = (f, x) => write(join(folder, f + ".json"), x);
     write(
         log,
-        `# Execução ${id}\n\nSe interrompida, confira rollback.json e use node src/tuning.mjs rollback ${id}.\n`,
+        `# Execução ${id}\n\nSe interrompida, confira o relatório e o diário da aplicação antes de qualquer tentativa de rollback.\n`,
     );
     console.log("Execução", id);
     if (o.mode === "validate") console.log("Aplicação selecionada · " + o.run);
@@ -560,6 +567,7 @@ async function main() {
         },
     };
     const info = { before: {}, after: {}, plan: {}, state: "Incompleta" };
+    let history;
     let locked = false,
         rows = {},
         ok = false;
@@ -620,7 +628,7 @@ async function main() {
                     "Sessão terminou com erro.",
                 );
             } else if (o.run) {
-                const history = load(o.run, automatic ? terminal : undefined);
+                history = load(o.run, automatic ? terminal : undefined);
                 rows = history.rows;
                 if (o.mode === "validate") info.total = history.total;
                 for (const [k, v] of Object.entries(rows))
@@ -654,7 +662,7 @@ async function main() {
                 if (o.mode === "apply") rows = await apply(b, info.plan, o, io);
             }
             const after = (info.after = await sample(o.seconds));
-            save("depois", after);
+            if (o.mode !== "apply") save("depois", after);
             if (o.mode === "validate") {
                 check(
                     !existsSync(lock) &&
@@ -672,6 +680,39 @@ async function main() {
                     );
                 }
             if (locked) guard();
+            if (o.mode === "apply") {
+                save("depois", {
+                    ...after,
+                    comparacao: sampleDigest(id, host, b, after),
+                });
+            }
+            if (o.mode === "validate") {
+                let original;
+                try {
+                    const { comparacao, ...data } = readHistory(
+                        join(runs, o.run, "depois.json"),
+                    );
+                    if (
+                        comparacao ===
+                        sampleDigest(o.run, host, history.before, data)
+                    )
+                        original = data;
+                } catch {
+                    /* A validação de parâmetros independe da coleta final. */
+                }
+                info.comparison = comparison(
+                    history.before,
+                    original,
+                    o.mode,
+                    history.total > 0,
+                );
+            } else if (["apply", "audit"].includes(o.mode))
+                info.comparison = comparison(
+                    b,
+                    after,
+                    o.mode,
+                    Object.keys(rows).length > 0,
+                );
             info.state =
                 {
                     workflow: "Workflow concluído, sem escrita no SO",
@@ -687,6 +728,7 @@ async function main() {
             write(log, report(o, id, info));
             ok = info.validation?.ok ?? true;
         } catch (err) {
+            delete info.comparison;
             info.state = "Falha · " + err.message;
             if (o.mode === "apply" && locked && saved) {
                 try {
@@ -708,10 +750,33 @@ async function main() {
             write(log, report(o, id, info));
             process.exitCode = 1;
         }
-        console.log(info.state, log);
-        if (ok && o.mode === "apply" && Object.keys(rows).length)
+        console.log(info.state);
+        if (info.comparison) console.log(info.comparison.summary);
+        console.log("Markdown · " + log);
+        // Uma falha no formato adicional não deve desfazer uma aplicação já confirmada.
+        try {
+            const html = join(folder, "RELATORIO.html");
+            write(html, htmlReport(readFileSync(log, "utf8")));
+            console.log("HTML · " + html);
+        } catch {
+            console.error("HTML indisponível. Abra o relatório Markdown.");
+        }
+        if (ok && o.mode === "plan")
             console.log(
-                "Neste terminal, confira os ajustes com node src/tuning.mjs validate",
+                "Confira a proposta. Para aplicar, use apply com as mesmas opções. A carga será medida novamente.",
+            );
+        if (ok && o.mode === "apply")
+            console.log(
+                "Mantenha a carga e rode node src/tuning.mjs audit --seconds " +
+                    o.seconds,
+            );
+        if (ok && o.mode === "audit" && existsSync(reference))
+            console.log(
+                "Confira o último apply deste terminal com node src/tuning.mjs validate",
+            );
+        if (ok && o.mode === "apply")
+            console.log(
+                "Depois, no mesmo terminal, confira os ajustes com node src/tuning.mjs validate",
             );
         if (info.validation) console.log(info.validation.summary);
         const eligible = () =>

@@ -1417,6 +1417,17 @@ test("Guias mostram init, doctor, plan, apply, audit e validate na mesma ordem",
             commands,
             f,
         );
+        assert.ok(
+            table.indexOf("tuning.mjs doctor") <
+                table.indexOf("node src/validate.mjs") &&
+                table.indexOf("node src/validate.mjs") <
+                    table.indexOf("tuning.mjs plan"),
+            f,
+        );
+        assert.ok(
+            guide.includes("RELATORIO.html") && guide.includes("RELATORIO.md"),
+            f,
+        );
         if (f === "../README.md") continue;
         const prep = guide.slice(
             guide.indexOf("### Antes da primeira execução"),
@@ -1434,13 +1445,26 @@ test("Guias mostram init, doctor, plan, apply, audit e validate na mesma ordem",
             f,
         );
         assert.deepEqual(
-            [...steps.split("#### Como desfazer")[0].matchAll(/^node src\/tuning\.mjs (.+)$/gm)].map(
-                (m) => m[1],
-            ),
+            [
+                ...steps
+                    .split("#### Como desfazer")[0]
+                    .matchAll(/^node src\/tuning\.mjs (.+)$/gm),
+            ].map((m) => m[1]),
             commands,
             f,
         );
-        assert.doesNotMatch(steps, /^node src\/validate\.mjs|doctor --local/m);
+        assert.doesNotMatch(steps, /doctor --local/m);
+        assert.equal(
+            (steps.match(/^node src\/validate\.mjs$/gm) || []).length,
+            1,
+        );
+        assert.ok(
+            steps.indexOf("tuning.mjs doctor") <
+                steps.indexOf("node src/validate.mjs") &&
+                steps.indexOf("node src/validate.mjs") <
+                    steps.indexOf("tuning.mjs plan"),
+            f,
+        );
         assert.ok(
             steps.includes("node src/validate.mjs") &&
                 steps.includes("VALIDACAO.md") &&
@@ -2230,4 +2254,84 @@ test("Desempenho · CLI profunda por padrão, simulação, teto, validação e r
     assert.equal(m.cli("rollback", runId(a)).status, 0);
     assert.equal(cpu(), 95);
     assert.equal(existsSync(join(m.cwd, "unexpected")), false);
+});
+
+import { comparison, htmlReport } from "../src/report.mjs";
+test("Relatório · diferenças, base zero, queda e intervalos incompletos", () => {
+    const base = { cpu_pct: 80, sha256_mib_s: 200, swap_mib: 20 };
+    const a = comparison(
+        base,
+        { cpu_pct: 75, sha256_mib_s: 225, swap_mib: 0 },
+        "validate",
+        true,
+    );
+    assert.match(a.summary, /\+12,5%/);
+    assert.equal(a.rows[1][3], "-5 p.p.");
+    assert.equal(a.rows[2][3], "-20 MiB");
+    assert.match(
+        comparison(base, { sha256_mib_s: 150 }, "audit").summary,
+        /-25%/,
+    );
+    assert.match(comparison(base, base, "apply", false).note, /Nenhum ajuste/);
+    for (const x of [undefined, 0, null, NaN, -1, Infinity]) {
+        const c = comparison({ sha256_mib_s: x }, base, "validate", false);
+        assert.doesNotMatch(JSON.stringify(c), /NaN|Infinity|\+100%/);
+        assert.match(c.summary, /Sem duas leituras/);
+    }
+});
+test("Relatório · HTML local escapa dados externos e dispensa scripts", () => {
+    const html = htmlReport(
+        "# <img src=x>\n## Título\n    <script>alert(1)</script>\n| Indicador | Atual |\n|---|---|\n| CPU | <iframe src=x> |",
+    );
+    assert.doesNotMatch(html, /<script|<img|<iframe|<link|<form|<object/i);
+    assert.match(html, /&lt;script&gt;/);
+    assert.match(html, /default-src 'none'/);
+    assert.match(html, /<td data-label="Atual">&lt;iframe src=x&gt;<\/td>/);
+});
+test("Relatório · validate recupera as janelas do apply e separa o audit", (t) => {
+    const m = simulatedHost(t);
+    m.write("mock.json", JSON.stringify({ ...win, sha256_mib_s: 200 }));
+    m.write(
+        "src/system.mjs",
+        m
+            .read("src/system.mjs")
+            .replace("s[k]=v;", "s[k]=v;s.sha256_mib_s=225;"),
+    );
+    const applied = m.apply(),
+        id = runId(applied);
+    const current = JSON.parse(m.read("mock.json"));
+    m.write("mock.json", JSON.stringify({ ...current, sha256_mib_s: 180 }));
+    const audit = m.cli("audit", "--seconds", "0");
+    const validate = m.cli("validate");
+    assert.match(validate.stdout, /\+12,5%/);
+    assert.match(audit.stdout, /SHA-256 · 0%/);
+    for (const [result, marker] of [
+        [applied, "Resultado da aplicação"],
+        [audit, "Variação durante a auditoria"],
+        [validate, "Resultado medido durante o apply"],
+    ]) {
+        assert.equal(result.status, 0, result.stderr);
+        for (const ext of ["md", "html"]) {
+            const path = ".runs/" + runId(result) + "/RELATORIO." + ext;
+            assert.ok(result.stdout.includes("RELATORIO." + ext));
+            const report = m.read(path);
+            assert.ok(report.includes(marker));
+            if (result !== audit) {
+                assert.match(report, /\+12,5%/);
+                assert.ok(report.includes("rollback " + id));
+            }
+        }
+    }
+    const path = ".runs/" + id + "/depois.json";
+    m.write(
+        path,
+        JSON.stringify({ ...JSON.parse(m.read(path)), sha256_mib_s: 999 }),
+    );
+    const invalid = m.cli("validate");
+    assert.equal(invalid.status, 0, invalid.stderr);
+    assert.match(invalid.stdout, /Comparação indisponível/);
+    m.write(path, "{");
+    assert.match(m.cli("validate").stdout, /Comparação indisponível/);
+    assert.equal(m.cli("rollback", id).status, 0);
+    assert.equal(m.state(), balanced);
 });

@@ -59,7 +59,7 @@ function main() {
     mkdirSync(folder, { mode: 0o700 });
     try {
         record(
-            "Teste da instalação. Para conferir o último tuning neste terminal, use node src/tuning.mjs validate.",
+            "Teste da instalação · após doctor e antes de plan. Para conferir o último tuning neste terminal, use node src/tuning.mjs validate.",
         );
         record(
             "Node " +

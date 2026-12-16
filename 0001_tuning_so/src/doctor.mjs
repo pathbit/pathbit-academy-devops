@@ -139,4 +139,8 @@ export function doctor({ local }) {
             : "Pronto para simular com plan. Autenticação remota e cota não testadas.",
     );
     console.log("Nenhuma inferência solicitada. Nenhum ajuste aplicado.");
+    if (!local)
+        console.log(
+            "No primeiro uso ou após atualizar, teste a instalação com node src/validate.mjs (opcional). Depois, rode node src/tuning.mjs plan --seconds 30.",
+        );
 }

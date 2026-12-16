@@ -4,7 +4,7 @@
 
 Este guia usa **Node.js 24 ou superior, Git e Claude Code CLI** no Windows, Linux e macOS. O terminal executa o binário nativo `claude`. O Claude Desktop não participa. A versão de referência é a 2.1.339. O suporte a workflows e o formato dos eventos variam entre versões e provedores.
 
-**Sequência de execução** · `init` → `doctor` → `plan` → **`apply`** → `audit` → `validate`
+**Sequência de execução** · `init` → `doctor` → `validate.mjs` (opcional) → `plan` → **`apply`** → `audit` → `validate`
 
 **Primeira vez?** Comece pela [preparação](#antes-da-primeira-execução). Você vai clonar o projeto, rodar `setup` e escolher como autenticar o Claude Code.
 
@@ -14,10 +14,11 @@ Este guia usa **Node.js 24 ou superior, Git e Claude Code CLI** no Windows, Linu
 | --- | --- | --- |
 | 1 | `node src/tuning.mjs init` | Prepara o perfil do Claude Code. |
 | 2 | `node src/tuning.mjs doctor` | Confere se o ambiente está pronto. |
+| 2A · Opcional | `node src/validate.mjs` | Testa a instalação antes do tuning e gera `VALIDACAO.md`. Recomendado no primeiro uso e após atualizar o projeto. |
 | 3 | `node src/tuning.mjs plan --seconds 30` | Simula o tuning e mostra a proposta sem alterar o sistema. |
 | **4** | **`node src/tuning.mjs apply --seconds 30`** | **Executa o tuning** e registra o antes e o depois. |
 | 5 | `node src/tuning.mjs audit --seconds 30` | Mede a máquina após o tuning e gera um relatório independente. |
-| 6 | `node src/tuning.mjs validate` | Confere se os ajustes do último `apply` deste terminal continuam ativos. |
+| 6 | `node src/tuning.mjs validate` | Confere os ajustes do último `apply` e gera a comparação final em Markdown e HTML. |
 
 Guarde o ID do `apply` para um eventual rollback. Para validar no mesmo terminal, basta o comando da etapa 6. As etapas 1, 2, 5 e 6 dispensam inferência.
 
@@ -92,6 +93,16 @@ node src/tuning.mjs doctor
 
 Confira o perfil e, se usar uma API, a distribuição dos modelos. Com o reinício bloqueado, procure a mensagem `TUNING_NO_REBOOT=1 · reinício bloqueado`. Se aparecer `Pronto para simular com plan`, a preparação local terminou. Até aqui, nenhum modelo recebeu uma solicitação de inferência.
 
+#### 2A. Teste a instalação antes do tuning (opcional)
+
+Depois do `doctor` e antes do `plan`, rode o comando abaixo na primeira configuração de cada máquina ou após atualizar o projeto. Se já fez esse teste com a versão atual, pode seguir para a etapa 3.
+
+```sh
+node src/validate.mjs
+```
+
+O script verifica as versões das ferramentas, compara o perfil do Claude Code com a configuração esperada e executa a suíte local em ambientes de teste. Sem opções, dispensa chamadas a modelos e preserva os parâmetros do sistema. Procure `Suíte local concluída` e confira o caminho de `VALIDACAO.md`. Se aparecer `Validação incompleta`, corrija a falha e repita o teste antes de continuar.
+
 ### 3. Simule o tuning
 
 Inicie a tarefa que costuma ficar lenta, como uma compilação. Mantenha a máquina ligada à tomada e execute o comando durante a carga.
@@ -100,7 +111,7 @@ Inicie a tarefa que costuma ficar lenta, como uma compilação. Mantenha a máqu
 node src/tuning.mjs plan --seconds 30
 ```
 
-Abra o `.runs/ID/RELATORIO.md` indicado no terminal. Na seção **Decisão**, confira os candidatos, os valores propostos e os itens preservados. A simulação grava o relatório e mantém os parâmetros do sistema intactos. O `apply` repete a medição e a decisão. Se a carga mudar, a proposta também pode mudar. As duas etapas podem consumir cota da conta escolhida.
+Abra `RELATORIO.md` ou `RELATORIO.html` no caminho indicado pelo terminal. Na seção **Decisão**, confira os candidatos, os valores propostos e os itens preservados. A simulação grava o relatório e mantém os parâmetros do sistema intactos. O `apply` repete a medição e a decisão. Se a carga mudar, a proposta também pode mudar. As duas etapas podem consumir cota da conta escolhida.
 
 **A análise profunda e o alto desempenho já vêm ativos.** O executor avalia CPU, memória e os ajustes de kernel disponíveis em cada sistema. Para propor uma troca de perfil, exige CPU a partir de 50%, alimentação externa confirmada e margem de memória.
 
@@ -138,7 +149,7 @@ Mantenha a mesma carga de trabalho para comparar as medições em condições se
 node src/tuning.mjs audit --seconds 30
 ```
 
-O `audit` faz duas coletas locais e grava um novo relatório, sem consultar a IA ou alterar parâmetros. Compare os indicadores de CPU, memória e paginação com a medição inicial do `apply`. Para saber se houve ganho, repita também a tarefa que motivou o ajuste e compare o tempo de execução.
+O `audit` mede duas janelas sem IA e sem escrita no sistema. O percentual exibido mostra a oscilação da sonda durante esta auditoria. Siga para o `validate` para comparar os valores de antes e depois da aplicação.
 
 ### 6. Valide os ajustes
 
@@ -148,7 +159,20 @@ O `audit` faz duas coletas locais e grava um novo relatório, sem consultar a IA
 node src/tuning.mjs validate
 ```
 
-O programa encontra o último `apply` desta sessão no mesmo clone, exibe o ID selecionado e compara cada valor atual com o alvo registrado. Você pode rodar `audit` entre as duas etapas. A validação preserva as configurações do sistema, dispensa a API e grava um novo `.runs/ID/RELATORIO.md`.
+O programa encontra o último `apply` desta sessão no mesmo clone, exibe o ID selecionado e compara cada valor atual com o alvo registrado. Você pode rodar `audit` entre as duas etapas. A validação preserva as configurações do sistema e dispensa a API.
+
+#### Abra o relatório final
+
+O terminal mostra dois caminhos na pasta `.runs/ID` da validação. Escolha o formato que preferir. O programa mantém os dois arquivos e dispensa qualquer pergunta ou abertura automática.
+
+| Onde você está | Arquivo | Como abrir |
+| --- | --- | --- |
+| Terminal ou servidor sem interface gráfica | `RELATORIO.md` | Use `cat "caminho/RELATORIO.md"` no Linux e no macOS ou `Get-Content -Encoding UTF8 "caminho/RELATORIO.md"` no PowerShell. Substitua o caminho pelo exibido. |
+| Computador com navegador | `RELATORIO.html` | Abra o arquivo local com um duplo clique ou use a opção de abrir arquivo no navegador. Funciona offline. |
+
+Leia primeiro **Resultado medido durante o apply**. A comparação recupera as duas coletas da aplicação original. Em seguida, **Validação do tuning** mostra se os alvos continuam ativos agora. Se faltar uma coleta confiável, o programa indica que a comparação está indisponível. Isso também pode ocorrer em aplicações antigas.
+
+Por exemplo, se a vazão SHA-256 subir de 200 para 225 MiB/s, a sonda ganhou 12,5%. Se a CPU cair de 80% para 75%, o uso caiu 5 pontos percentuais. Uma diferença na RAM ou na swap indica mudança de uso. Para saber se a tarefa ficou mais rápida, cronometre a mesma carga várias vezes e compare as medianas.
 
 Imagine que o `apply` tenha alterado a `swappiness` de 60 para 50. Se a leitura atual for 50, o ajuste está confirmado. Se tiver voltado para 60, o relatório aponta a divergência. O `validate` apenas informa o que encontrou.
 
@@ -169,10 +193,8 @@ Cada execução tem um ID próprio. Para localizar o último `apply`, o programa
 
 | Sua pergunta | Comando | Relatório |
 | --- | --- | --- |
-| Os ajustes do último `apply` continuam ativos? | `node src/tuning.mjs validate` | `RELATORIO.md` |
-| O projeto, o perfil do Claude Code e os testes locais estão funcionando? | `node src/validate.mjs` | `VALIDACAO.md` |
-
-Para concluir o tuning, use o primeiro comando. O segundo é um teste opcional da instalação. Ele pode ser executado depois do `init`, mesmo sem uma aplicação anterior.
+| Antes do tuning, a instalação está pronta? | `node src/validate.mjs` após o `doctor` (2A, opcional) | `VALIDACAO.md` |
+| Depois do tuning, os ajustes continuam ativos e o que variou? | `node src/tuning.mjs validate` após o `audit` (6) | `RELATORIO.md` e `RELATORIO.html` |
 
 #### Como desfazer se necessário
 
@@ -348,7 +370,7 @@ O [workflow salvo](.claude/workflows/tuning-review.js) chama dois agentes e reú
 
 ## Testes opcionais da instalação e dos agentes
 
-O script `src/validate.mjs` testa o projeto e gera `VALIDACAO.md`. A conferência da máquina está no [passo 6](#6-valide-os-ajustes).
+O script `src/validate.mjs` testa o projeto e gera `VALIDACAO.md` na etapa 2A, entre `doctor` e `plan`. Se já concluiu o teste, pode dispensar a repetição. A conferência da máquina está no [passo 6](#6-valide-os-ajustes).
 
 ```bash
 node src/validate.mjs
