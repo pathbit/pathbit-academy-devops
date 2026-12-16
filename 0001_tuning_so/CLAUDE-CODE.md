@@ -131,7 +131,11 @@ O perfil mais rápido pode elevar o consumo, o calor e o ruído. Para preservar 
 node src/tuning.mjs apply --seconds 30
 ```
 
-Com `--seconds 30`, o programa observa a máquina por pelo menos 30 segundos antes e mais 30 segundos depois dos ajustes. A análise da IA e a aplicação levam tempo adicional.
+**Preciso escrever `--deep`?** O `plan` e o `apply` do roteiro já avaliam os ajustes profundos. Para a mesma medição, `apply --seconds 30` e `apply --deep --seconds 30` oferecem os mesmos candidatos. O `--deep` define o escopo da análise. Ele não aumenta o tempo de raciocínio do modelo.
+
+**Quanto tempo devo medir?** Com `--seconds 30`, o programa observa a máquina por pelo menos 30 segundos antes e mais 30 segundos depois dos ajustes. A análise da IA e a aplicação levam tempo adicional. Se a compilação alterna entre CPU e I/O em ciclos de um minuto, use `--seconds 60` em `plan`, `apply` e `audit`. Mantenha a carga durante as duas janelas. Uma janela longa que inclui tempo ocioso pode esconder o gargalo.
+
+Sem `--seconds`, o modo profundo usa dez segundos por janela. O `audit` sem duração faz duas leituras curtas. No Linux, informar apenas um alvo manual com `--swappiness` isola esse experimento. Para combiná-lo com outros ajustes, informe `--deep` e, se quiser incluir também o perfil de energia, `--performance`.
 
 O executor mede a máquina, consulta o Claude Code e confere as condições de cada ajuste antes de gravar. Depois, relê os valores e salva o relatório. Mesmo uma proposta vazia pode consumir cota. A opção `--local` dispensa o modelo e usa todos os candidatos elegíveis. Use `--only` para limitar uma aplicação local a um único ajuste.
 
