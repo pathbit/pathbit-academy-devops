@@ -1380,36 +1380,109 @@ test("O arquivo de setup bloqueia reinício e permite definir API antes do init"
     );
 });
 
-test("Guias distinguem preparação, simulação, aplicação e validação", () => {
-    for (const f of ["README.md", "article/ARTICLE.md", "CLAUDE-CODE.md"]) {
-        const guide = readFileSync(join(import.meta.dirname, "..", f), "utf8");
+test("Guias mostram init, doctor, apply, audit e validate na mesma ordem", () => {
+    const root = join(import.meta.dirname, "..");
+    const commands = [
+        "init",
+        "doctor",
+        "apply --deep --seconds 30",
+        "audit --seconds 30",
+        "validate ID_DO_APPLY",
+    ];
+    const guides = ["README.md", "article/ARTICLE.md", "CLAUDE-CODE.md"];
+    if (
+        existsSync(join(root, "../README.md")) &&
+        existsSync(join(root, "../AGENTS.md"))
+    )
+        guides.push("../README.md");
+    for (const f of guides) {
+        const guide = readFileSync(join(root, f), "utf8");
+        const table = guide
+            .split("| Ordem | Comando no terminal | O que acontece |")[1]
+            ?.split("\n\n")[0];
+        assert.ok(table, f);
+        assert.deepEqual(
+            [...table.matchAll(/`node src\/tuning\.mjs ([^`]+)`/g)].map(
+                (m) => m[1],
+            ),
+            commands,
+            f,
+        );
+        if (f === "../README.md") continue;
+        const prep = guide.slice(
+            guide.indexOf("### Antes da primeira execução"),
+            guide.indexOf("### 1. Inicialize"),
+        );
         const steps = guide.slice(
-            guide.indexOf("### 1. "),
+            guide.indexOf("### 1. Inicialize"),
             guide.indexOf("## Referência e opções avançadas"),
         );
-        let index = -1;
-        for (const command of [
-            "setup",
-            "config --opencode --apikey",
-            "env",
-            "init",
-            "doctor",
-            "plan --deep --seconds 30",
-            "apply --deep --seconds 30",
-            "validate 20000101T120000Z-a1b2c3d4",
-        ]) {
-            const next = steps.indexOf(
-                "\nnode src/tuning.mjs " + command + "\n",
-            );
-            assert.ok(next > index, f + " · " + command);
-            index = next;
-        }
+        assert.deepEqual(
+            [...prep.matchAll(/^node src\/tuning\.mjs (.+)$/gm)]
+                .map((m) => m[1])
+                .filter((v, i, a) => a.indexOf(v) === i),
+            ["setup", "config --opencode --apikey", "env"],
+            f,
+        );
+        assert.deepEqual(
+            [...steps.matchAll(/^node src\/tuning\.mjs (.+)$/gm)].map(
+                (m) => m[1],
+            ),
+            [...commands.slice(0, 4), "validate 20000101T120000Z-a1b2c3d4"],
+            f,
+        );
         assert.doesNotMatch(steps, /node src\/validate\.mjs|doctor --local/);
-        assert.ok(steps.includes("TUNING_NO_REBOOT=1"));
+        assert.ok(prep.includes("TUNING_NO_REBOOT=1"));
         for (const option of ["--apikey", "--token", "--from-env"])
             assert.ok(guide.includes("config " + option), f);
         assert.ok(guide.includes("ANTHROPIC_API_KEY=abcdefghij********"), f);
     }
+});
+
+test("Roteiro em host simulado preserva o ID do apply após o audit", (t) => {
+    const m = simulatedHost(t);
+    for (const f of ["CLAUDE.md", ".claude/skills", ".claude/workflows"])
+        cpSync(join(import.meta.dirname, "..", f), join(m.cwd, f), {
+            recursive: true,
+        });
+    assert.equal(m.cli("setup").status, 0);
+    assert.equal(
+        m.cli("config", "--opencode", "--token", "credencial-ficticia").status,
+        0,
+    );
+    assert.equal(m.cli("init").status, 0);
+    m.write(
+        "probe.mjs",
+        `
+        import child from "node:child_process";
+        import {syncBuiltinESMExports} from "node:module";
+        child.spawnSync=(bin,args)=>{
+            if(!["git","claude"].includes(bin) || args.join(" ")!=="--version")throw Error("execução inesperada");
+            return {status:0,stdout:"2.1.339"};
+        };
+        syncBuiltinESMExports();
+        await import("./src/tuning.mjs");
+    `,
+    );
+    const diagnostic = spawnSync(process.execPath, ["probe.mjs", "doctor"], {
+        cwd: m.cwd,
+        encoding: "utf8",
+    });
+    assert.equal(diagnostic.status, 0, diagnostic.stderr);
+    const applied = m.apply();
+    assert.equal(applied.status, 0, applied.stderr);
+    const id = runId(applied);
+    const audit = m.cli("audit", "--seconds", "0");
+    assert.equal(audit.status, 0);
+    assert.notEqual(id, runId(audit));
+    assert.equal(m.state(), fast);
+    const result = m.cli("validate", id);
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /Confirmados 1 de 1/);
+    assert.equal(m.cli("validate", runId(audit)).status, 1);
+    assert.equal(m.state(), fast);
+    assert.equal(m.cli("rollback", id).status, 0);
+    assert.equal(m.state(), balanced);
 });
 
 test("env mostra somente o arquivo do projeto e mascara cada segredo separadamente", (t) => {
