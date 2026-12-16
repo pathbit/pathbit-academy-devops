@@ -296,11 +296,11 @@ Com o projeto configurado, siga a tabela na pasta `0001_tuning_so`. Use o termin
 | --- | --- | --- |
 | 1 | `node src/tuning.mjs init` | Prepara o perfil do Claude Code. |
 | 2 | `node src/tuning.mjs doctor` | Confere se o ambiente está pronto. |
-| **3** | **`node src/tuning.mjs apply --deep --seconds 30`** | **Executa o tuning** e registra o antes e o depois. Guarde o ID. |
+| **3** | **`node src/tuning.mjs apply --deep --seconds 30`** | **Executa o tuning** e registra o antes e o depois. |
 | 4 | `node src/tuning.mjs audit --seconds 30` | Mede a máquina após o tuning e gera um relatório independente. |
-| 5 | `node src/tuning.mjs validate ID_DO_APPLY` | Confere se os ajustes da etapa 3 continuam ativos. |
+| 5 | `node src/tuning.mjs validate` | Confere se os ajustes do último `apply` deste terminal continuam ativos. |
 
-**Guarde o ID que o `apply` imprime na etapa 3.** No último comando, substitua `ID_DO_APPLY` por esse valor. O `audit` da etapa 4 gera um ID próprio para a medição.
+**No mesmo terminal, execute os cinco comandos sem copiar IDs.** O `audit` mede o comportamento da máquina. O `validate` confere os valores dos ajustes do último `apply`, mesmo depois da auditoria.
 
 [Primeiro acesso](#antes-da-primeira-execução) · [Executar passo a passo](#1-inicialize-o-perfil) · [Exemplo de validação](#5-valide-os-ajustes)
 
@@ -381,7 +381,7 @@ node src/tuning.mjs apply --deep --seconds 30
 
 O `--deep` inclui ajustes de memória e kernel conforme o sistema. Com `--seconds 30`, o programa observa a máquina por pelo menos 30 segundos antes e mais 30 segundos depois dos ajustes. A análise da IA e a aplicação levam tempo adicional.
 
-O executor mede a máquina, consulta o Claude Code quando há candidatos, aplica os ajustes elegíveis selecionados e relê os valores. Abra `.runs/ID/RELATORIO.md` e guarde o **ID do `apply`**. Quando há alterações, o terminal já imprime o comando que você usará na etapa 5. Se aparecer `Concluída sem alterações`, consulte os motivos no relatório. Nesse caso, a auditoria continua disponível e não há ajustes a confirmar.
+O executor mede a máquina, consulta o Claude Code quando há candidatos, aplica os ajustes elegíveis selecionados e relê os valores. Abra `.runs/ID/RELATORIO.md`. O programa associa esta aplicação à sessão do terminal. Se aparecer `Concluída sem alterações`, consulte os motivos no relatório.
 
 ### 4. Meça a máquina depois do tuning
 
@@ -395,19 +395,41 @@ O `audit` faz duas coletas locais e grava um novo relatório, sem consultar a IA
 
 ### 5. Valide os ajustes
 
-Use o comando que apareceu no fim da etapa 3. Suponha que o `apply` tenha gerado `20000101T120000Z-a1b2c3d4` e o `audit` tenha gerado `20000101T121000Z-e5f6a7b8`. Neste exemplo, o primeiro ID identifica as alterações.
+**Os valores que o tuning aplicou continuam ativos?** Para conferir, execute no mesmo terminal do `apply`.
 
 ```sh
-node src/tuning.mjs validate 20000101T120000Z-a1b2c3d4
+node src/tuning.mjs validate
 ```
 
-O `validate` compara o valor atual de cada ajuste com o alvo registrado pelo `apply`. A verificação dispensa a API e gera um novo `RELATORIO.md` com os valores anteriores, os alvos, os valores atuais e o resultado por ajuste. Divergências ou pendências devolvem código de erro.
+O programa encontra o último `apply` desta sessão no mesmo clone, exibe o ID selecionado e compara cada valor atual com o alvo registrado. Você pode rodar `audit` entre as duas etapas. A validação preserva as configurações do sistema, dispensa a API e grava um novo `.runs/ID/RELATORIO.md`.
 
-**Como interpretar os relatórios.** O `audit` ajuda a entender o comportamento da máquina. O `validate` confirma se os parâmetros continuam no valor esperado. Um ajuste pode continuar ativo e, ainda assim, a tarefa levar o mesmo tempo.
+Imagine que o `apply` tenha alterado a `swappiness` de 60 para 50. Se a leitura atual for 50, o ajuste está confirmado. Se tiver voltado para 60, o relatório aponta a divergência. O `validate` apenas informa o que encontrou.
+
+| Resultado | Como interpretar |
+| --- | --- |
+| Confirmado | O valor atual coincide com o alvo e o contexto do ajuste continua válido. |
+| Divergente ou inválido | O valor mudou ou o sistema já não atende às condições originais. Consulte o relatório antes de decidir o que fazer. |
+| Pendente | A aplicação registrou menos ajustes do que o plano previa. Confira a execução original. |
+| Nada a validar | O último `apply` não selecionou ajustes. |
+
+Divergências e pendências devolvem código de erro. Para avaliar se o trabalho ficou mais rápido, compare as medições do `audit` e repita a tarefa nas mesmas condições.
+
+**Quando informar um ID?** Se mudou de terminal, reiniciou a máquina ou quer conferir uma execução anterior, use `node src/tuning.mjs validate 20000101T120000Z-a1b2c3d4`. Substitua o exemplo pelo ID do `apply` desejado. A consulta explícita preserva a referência da sessão.
+
+O programa usa o identificador fornecido pelo terminal ou, na ausência dele, o identificador do processo que iniciou o Node.js. Guarda em `.runs` uma referência local por sessão. Se o registro estiver ausente ou incompleto, a conferência automática para. Para aplicações feitas antes desta atualização, informe o ID.
+
+#### Qual é a diferença entre os comandos de validação?
+
+| Sua pergunta | Comando | Relatório |
+| --- | --- | --- |
+| Os ajustes do último `apply` continuam ativos? | `node src/tuning.mjs validate` | `RELATORIO.md` |
+| O projeto, o perfil do Claude Code e os testes locais estão funcionando? | `node src/validate.mjs` | `VALIDACAO.md` |
+
+Para concluir o tuning, use o primeiro comando. O segundo é um teste opcional da instalação. Ele pode ser executado depois do `init`, mesmo sem uma aplicação anterior.
 
 #### Como desfazer se necessário
 
-O rollback é opcional. Use o mesmo clone, a mesma máquina e o ID original do `apply`. No exemplo acima, execute `node src/tuning.mjs rollback 20000101T120000Z-a1b2c3d4`. Preserve a pasta `.runs` até concluir a conferência.
+O rollback exige o ID do `apply` porque altera a máquina. Confira o ID exibido na validação e, se decidir reverter, use `node src/tuning.mjs rollback 20000101T120000Z-a1b2c3d4` com o ID real. Preserve a pasta `.runs` e use o mesmo clone na mesma máquina.
 
 ## Referência e opções avançadas
 
@@ -892,7 +914,7 @@ O que importa primeiro no relatório? Veja um exemplo didático de uma aplicaç�
 
 Podemos afirmar que o perfil mudou. Ainda falta saber se o build terminou mais rápido. Se a compilação continuar levando cinco minutos e a ventoinha ficar ligada o tempo todo, qual seria a justificativa para manter o perfil novo?
 
-Guarde o ID de `apply`. Cada `validate` e cada `rollback` produzem outro relatório para preservar o histórico.
+Cada `validate` e cada `rollback` produzem outro relatório. O ID do `apply` continua disponível no relatório original e serve para validar em outra sessão ou desfazer o ajuste.
 
 > [!TIP]
 > **Como compartilhar resultados sem expor a máquina**
@@ -917,7 +939,7 @@ Os ajustes propostos entram em vigor durante a execução. O reinício é opcion
 
 ### Verifique e faça o rollback sem a API
 
-Se usou uma API externa, abra um terminal sem as credenciais. Volte ao mesmo clone e substitua o ID de exemplo pelo que aparece no relatório da aplicação. Execute `validate` para conferir. Use `rollback` somente se decidir desfazer.
+A validação e o rollback funcionam sem credenciais. No terminal da aplicação, basta executar `node src/tuning.mjs validate`. Os exemplos a seguir mostram como escolher uma aplicação específica em outra sessão. Use o mesmo clone e substitua o ID de exemplo pelo ID do `apply`. Só execute `rollback` se decidir desfazer os ajustes.
 
 **Linux e macOS**
 

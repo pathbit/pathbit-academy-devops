@@ -1387,7 +1387,7 @@ test("Guias mostram init, doctor, apply, audit e validate na mesma ordem", () =>
         "doctor",
         "apply --deep --seconds 30",
         "audit --seconds 30",
-        "validate ID_DO_APPLY",
+        "validate",
     ];
     const guides = ["README.md", "article/ARTICLE.md", "CLAUDE-CODE.md"];
     if (
@@ -1428,10 +1428,16 @@ test("Guias mostram init, doctor, apply, audit e validate na mesma ordem", () =>
             [...steps.matchAll(/^node src\/tuning\.mjs (.+)$/gm)].map(
                 (m) => m[1],
             ),
-            [...commands.slice(0, 4), "validate 20000101T120000Z-a1b2c3d4"],
+            commands,
             f,
         );
-        assert.doesNotMatch(steps, /node src\/validate\.mjs|doctor --local/);
+        assert.doesNotMatch(steps, /^node src\/validate\.mjs|doctor --local/m);
+        assert.ok(
+            steps.includes("node src/validate.mjs") &&
+                steps.includes("VALIDACAO.md") &&
+                steps.includes("RELATORIO.md"),
+            f,
+        );
         assert.ok(prep.includes("TUNING_NO_REBOOT=1"));
         for (const option of ["--apikey", "--token", "--from-env"])
             assert.ok(guide.includes("config " + option), f);
@@ -1476,7 +1482,8 @@ test("Roteiro em host simulado preserva o ID do apply após o audit", (t) => {
     assert.equal(audit.status, 0);
     assert.notEqual(id, runId(audit));
     assert.equal(m.state(), fast);
-    const result = m.cli("validate", id);
+    const result = m.cli("validate");
+    assert.ok(result.stdout.includes("Aplicação selecionada · " + id));
     assert.equal(result.status, 0);
     assert.match(result.stdout, /Confirmados 1 de 1/);
     assert.equal(m.cli("validate", runId(audit)).status, 1);
@@ -1558,7 +1565,7 @@ test("validate compara com o apply, registra divergências e preserva a máquina
     const m = simulatedHost(t);
     const applied = m.apply(),
         id = runId(applied);
-    assert.ok(applied.stdout.includes("node src/tuning.mjs validate " + id));
+    assert.match(applied.stdout, /node src\/tuning\.mjs validate$/m);
     const report = (r) => m.read(".runs/" + runId(r) + "/RELATORIO.md");
     const original = report(applied);
     const valid = m.cli("validate", id);
@@ -1603,7 +1610,8 @@ test("validate distingue plano vazio, diário parcial e execução alheia", (t) 
     assert.match(pending.stdout, /pendentes sem registro 1/);
     assert.equal(m.state(), fast);
     const empty = runId(m.apply()),
-        checked = m.cli("validate", empty);
+        checked = m.cli("validate");
+    assert.ok(checked.stdout.includes("Aplicação selecionada · " + empty));
     assert.equal(checked.status, 0, checked.stdout);
     assert.match(checked.stdout, /Nada a validar/);
     assert.equal(m.cli("validate", runId(m.cli("audit"))).status, 1);
@@ -2005,4 +2013,99 @@ test("config importa a lista do OpenCode e mantém os arquivos se a atualizaçã
     writeFileSync(settings, JSON.stringify(custom));
     assert.equal(cli("init", "--provider", "claude").status, 1);
     assert.deepEqual(JSON.parse(readFileSync(settings)), custom);
+});
+
+import { readdirSync } from "node:fs";
+test("validate sem ID isola os terminais, aceita ID explícito e não muda a referência ao auditar", (t) => {
+    const m = simulatedHost(t);
+    const cli = (terminal, ...args) =>
+        spawnSync(process.execPath, ["src/tuning.mjs", ...args], {
+            cwd: m.cwd,
+            encoding: "utf8",
+            env: {
+                ...process.env,
+                TUNING_NO_REBOOT: "1",
+                TMUX_PANE: "",
+                ITERM_SESSION_ID: "",
+                TERM_SESSION_ID: "",
+                WT_SESSION: terminal,
+            },
+        });
+    const a = "sessao-de-teste-a",
+        b = "sessao-de-teste-b";
+    const run = (terminal) =>
+        cli(
+            terminal,
+            "apply",
+            "--local",
+            "--only",
+            "energia",
+            "--performance",
+            "--seconds",
+            "0",
+        );
+    const first = run(a);
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    const id = runId(first);
+    const missing = cli(b, "validate");
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /Nenhum apply registrado nesta sessão/);
+    assert.equal(cli(b, "validate", id).status, 0);
+    assert.equal(cli(b, "validate").status, 1);
+    const other = runId(run(b));
+    assert.notEqual(id, other);
+    assert.equal(cli(a, "audit").status, 0);
+    for (const [terminal, expected] of [
+        [a, id],
+        [b, other],
+        [a, id],
+    ]) {
+        const r = cli(terminal, "validate");
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        assert.ok(r.stdout.includes("Aplicação selecionada · " + expected));
+        assert.ok(
+            m
+                .read(".runs/" + runId(r) + "/RELATORIO.md")
+                .includes("Aplicação original · " + expected),
+        );
+        assert.ok(
+            !m.read(".runs/" + expected + "/plano.json").includes(terminal),
+        );
+    }
+    assert.equal(cli(a, "rollback").status, 1);
+    const refs = readdirSync(join(m.cwd, ".runs")).filter((f) =>
+        f.startsWith("terminal-"),
+    );
+    assert.equal(refs.length, 2);
+    const ref =
+        ".runs/" +
+        refs.find((f) => JSON.parse(m.read(".runs/" + f)).run === id);
+    m.write(ref, JSON.stringify({ run: other }));
+    const wrong = cli(a, "validate");
+    assert.equal(wrong.status, 1);
+    assert.match(wrong.stdout, /outra sessão/);
+    m.write(ref, JSON.stringify({ run: "../pasta" }));
+    assert.equal(cli(a, "validate").status, 1);
+    assert.equal(cli(a, "validate", id).status, 0);
+    assert.equal(m.state(), fast);
+});
+test("validate não pula histórico incompleto e respeita a trava", (t) => {
+    const m = simulatedHost(t);
+    const missing = m.cli("validate");
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /validate ID/);
+    const id = runId(m.apply());
+    const latest = runId(m.apply());
+    m.write(".runs/" + latest + "/rollback.json", "{");
+    const invalid = m.cli("validate");
+    assert.equal(invalid.status, 1);
+    assert.ok(invalid.stdout.includes("Aplicação selecionada · " + latest));
+    assert.match(invalid.stdout, /incompleto ou ilegível/);
+    assert.equal(m.cli("validate", id).status, 0);
+    m.write(".runs/escrita.lock", "ocupado");
+    const locked = m.cli("validate");
+    assert.equal(locked.status, 1);
+    assert.match(locked.stderr, /escrita.lock/);
+    assert.equal(m.read(".runs/escrita.lock"), "ocupado");
+    assert.equal(m.state(), fast);
 });

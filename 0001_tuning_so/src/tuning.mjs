@@ -42,7 +42,7 @@ const host = createHash("sha256")
     .update(hostname() + "|" + so + "|" + root)
     .digest("hex");
 const describe =
-    "node src/tuning.mjs setup|config|configure|env|init|doctor|audit|plan|apply|teams|workflow|session|validate ID|rollback ID [--deep] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
+    "node src/tuning.mjs setup|config|configure|env|init|doctor|audit|plan|apply|teams|workflow|session|validate [ID]|rollback ID [--deep] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
 function parse() {
     const argspec = {};
     for (const k of ["deep", "local", "quiet", "performance", "solo", "help"])
@@ -74,6 +74,9 @@ function parse() {
     );
     if (v.help) {
         console.log(describe);
+        console.log(
+            "validate [ID] confere os valores atuais contra os alvos do último apply neste terminal. Use o ID para outra execução. Não altera o sistema nem chama a IA.",
+        );
         process.exit(0);
     }
     const [command = "audit", run] = p;
@@ -97,7 +100,8 @@ function parse() {
     );
     check(
         ["validate", "rollback"].includes(mode)
-            ? p.length === 2 && tag.test(run)
+            ? (mode === "validate" && p.length === 1) ||
+                  (p.length === 2 && tag.test(run))
             : p.length <= 1,
         "Confira o ID de execução.",
     );
@@ -196,24 +200,61 @@ function write(file, data) {
     );
     renameSync(temp, file);
 }
-function load(run) {
-    check(tag.test(run), "ID inválido");
-    function read(name) {
-        const file = join(runs, run, name + ".json"),
-            stat = lstatSync(file);
-        check(
-            stat.isFile() &&
-                stat.nlink === 1 &&
-                stat.size < 1024 * 1024 &&
-                realpathSync(file) === file,
-            "Histórico redirecionado ou inválido.",
-        );
-        try {
-            return JSON.parse(readFileSync(file, "utf8"));
-        } catch {
-            throw Error("Histórico incompleto ou ilegível.");
-        }
+// Não grave o identificador original do terminal nem misture sessões de clones diferentes.
+function terminalKey() {
+    const names = [
+        "TMUX_PANE",
+        "ITERM_SESSION_ID",
+        "TERM_SESSION_ID",
+        "WT_SESSION",
+    ];
+    const name = names.find((k) => process.env[k]?.trim());
+    const session = name
+        ? [
+              name,
+              process.env[name],
+              name === "TMUX_PANE" ? process.env.TMUX : undefined,
+          ]
+        : ["parent", process.ppid];
+    return createHash("sha256")
+        .update(JSON.stringify([host, session]))
+        .digest("hex");
+}
+function readHistory(file) {
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    check(
+        stat,
+        "Histórico incompleto. Confira o relatório do apply e o ID selecionado.",
+    );
+    check(
+        stat.isFile() &&
+            stat.nlink === 1 &&
+            stat.size < 1024 * 1024 &&
+            realpathSync(file) === file,
+        "Histórico redirecionado ou inválido.",
+    );
+    try {
+        return JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+        throw Error("Histórico incompleto ou ilegível.");
     }
+}
+function lastApply(file) {
+    const hint = "Use node src/tuning.mjs validate ID com o ID do apply.";
+    check(
+        lstatSync(file, { throwIfNoEntry: false }),
+        "Nenhum apply registrado nesta sessão de terminal. " + hint,
+    );
+    const id = readHistory(file)?.run;
+    check(
+        typeof id === "string" && tag.test(id),
+        "Referência de sessão inválida. " + hint,
+    );
+    return id;
+}
+function load(run, terminal) {
+    check(tag.test(run), "ID inválido");
+    const read = (name) => readHistory(join(runs, run, name + ".json"));
     const before = read("antes");
     const review = read("plano");
     const rows = validateJournal(
@@ -224,6 +265,13 @@ function load(run) {
         before,
         review,
     );
+    if (terminal)
+        check(
+            review.run === run &&
+                review.modo === "apply" &&
+                review.terminal === terminal,
+            "O apply pertence a outra sessão. Informe o ID explicitamente para conferi-lo.",
+        );
     return { rows, total: Object.keys(review.plano).length };
 }
 
@@ -430,6 +478,17 @@ async function main() {
     }
     const noReboot = o.mode !== "apply" || restartBlocked();
     dir(runs);
+    const terminal = terminalKey();
+    const reference = join(runs, "terminal-" + terminal + ".json");
+    const lock = join(runs, "escrita.lock");
+    const automatic = o.mode === "validate" && !o.run;
+    if (o.mode === "validate") {
+        check(
+            !existsSync(lock),
+            "Há uma escrita em andamento ou pendente. Confira escrita.lock antes de validar.",
+        );
+        if (automatic) o.run = lastApply(reference);
+    }
     const id =
             new Date().toISOString().slice(0, 19).replace(/[-:]/g, "") +
             "Z-" +
@@ -443,6 +502,7 @@ async function main() {
         `# Execução ${id}\n\nSe interrompida, confira rollback.json e use node src/tuning.mjs rollback ${id}.\n`,
     );
     console.log("Execução", id);
+    if (o.mode === "validate") console.log("Aplicação selecionada · " + o.run);
     let interrupted = false,
         saved,
         recovering = false;
@@ -474,8 +534,7 @@ async function main() {
             saved = snapshot;
         },
     };
-    const lock = join(runs, "escrita.lock"),
-        info = { before: {}, after: {}, plan: {}, state: "Incompleta" };
+    const info = { before: {}, after: {}, plan: {}, state: "Incompleta" };
     let locked = false,
         rows = {},
         ok = false;
@@ -489,6 +548,8 @@ async function main() {
                 writeFileSync(lock, id, { flag: "wx", mode: 0o600 });
                 locked = true;
                 if (o.mode === "apply") {
+                    // Registre a tentativa antes de medir. Uma falha não pode levar à validação silenciosa de um apply antigo.
+                    write(reference, { run: id });
                     process.on("SIGINT", interrupt);
                     process.on("SIGTERM", interrupt);
                 }
@@ -534,7 +595,7 @@ async function main() {
                     "Sessão terminou com erro.",
                 );
             } else if (o.run) {
-                const history = load(o.run);
+                const history = load(o.run, automatic ? terminal : undefined);
                 rows = history.rows;
                 if (o.mode === "validate") info.total = history.total;
                 for (const [k, v] of Object.entries(rows))
@@ -558,6 +619,7 @@ async function main() {
                 info.review = {
                     run: id,
                     modo: o.mode,
+                    ...(o.mode === "apply" ? { terminal } : {}),
                     modelo: cfg ? cfg.model || "modelo do cliente" : "local",
                     provedor: cfg?.provider || "local",
                     candidatos: choices,
@@ -569,6 +631,11 @@ async function main() {
             const after = (info.after = await sample(o.seconds));
             save("depois", after);
             if (o.mode === "validate") {
+                check(
+                    !existsSync(lock) &&
+                        (!automatic || lastApply(reference) === o.run),
+                    "A aplicação mudou durante a conferência. Repita validate.",
+                );
                 info.validation = validateTargets(rows, info.total, after);
                 if (!info.validation.ok) process.exitCode = 1;
             } else
@@ -619,7 +686,7 @@ async function main() {
         console.log(info.state, log);
         if (ok && o.mode === "apply" && Object.keys(rows).length)
             console.log(
-                "Confira os ajustes com node src/tuning.mjs validate " + id,
+                "Neste terminal, confira os ajustes com node src/tuning.mjs validate",
             );
         if (info.validation) console.log(info.validation.summary);
         const eligible = () =>

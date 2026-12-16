@@ -59,6 +59,9 @@ function main() {
     mkdirSync(folder, { mode: 0o700 });
     try {
         record(
+            "Teste da instalação. Para conferir o último tuning neste terminal, use node src/tuning.mjs validate.",
+        );
+        record(
             "Node " +
                 process.version +
                 " · " +
