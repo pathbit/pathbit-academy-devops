@@ -42,10 +42,19 @@ const host = createHash("sha256")
     .update(hostname() + "|" + so + "|" + root)
     .digest("hex");
 const describe =
-    "node src/tuning.mjs setup|config|configure|env|init|doctor|audit|plan|apply|teams|workflow|session|validate [ID]|rollback ID [--deep] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
+    "node src/tuning.mjs setup|config|configure|env|init|doctor|plan|apply|audit|validate [ID]|rollback ID|teams|workflow|session [--deep | --basic] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance | --no-performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
 function parse() {
     const argspec = {};
-    for (const k of ["deep", "local", "quiet", "performance", "solo", "help"])
+    for (const k of [
+        "deep",
+        "local",
+        "quiet",
+        "performance",
+        "no-performance",
+        "basic",
+        "solo",
+        "help",
+    ])
         argspec[k] = { type: "boolean" };
     for (const k of [
         "provider",
@@ -74,6 +83,9 @@ function parse() {
     );
     if (v.help) {
         console.log(describe);
+        console.log(
+            "init → doctor → plan → apply → audit → validate. plan simula e apply refaz as medições antes de gravar. Ambos usam análise profunda e alto desempenho por padrão. --basic limita a análise. --no-performance preserva o perfil e o teto de CPU.",
+        );
         console.log(
             "validate [ID] confere os valores atuais contra os alvos do último apply neste terminal. Use o ID para outra execução. Não altera o sistema nem chama a IA.",
         );
@@ -118,7 +130,19 @@ function parse() {
         );
         return +v[k];
     };
-    const deep = v.deep || ["teams", "workflow"].includes(mode);
+    check(
+        !(v.performance && v["no-performance"]),
+        "Use apenas uma opção de desempenho.",
+    );
+    check(
+        !v.basic || (!v.deep && ["plan", "apply"].includes(mode)),
+        "--basic exige plan ou apply sem --deep.",
+    );
+    // Um teste manual de swappiness continua isolado, salvo solicitação explícita.
+    const deep =
+        v.deep ||
+        ["teams", "workflow"].includes(mode) ||
+        (["plan", "apply"].includes(mode) && !v.basic && !v.swappiness);
     check(
         !(v.local || v.solo) ||
             ["plan", "apply"].includes(mode) ||
@@ -150,7 +174,7 @@ function parse() {
         );
     }
     if (v.quiet) check(mode === "session", "--quiet exige session.");
-    if (deep || v.performance || v.only || v.swappiness)
+    if (deep || v.performance || v["no-performance"] || v.only || v.swappiness)
         check(
             ["teams", "workflow", "apply", "plan"].includes(mode),
             "Ajustes exigem plan ou apply.",
@@ -168,6 +192,7 @@ function parse() {
         );
     return {
         ...v,
+        performance: v["no-performance"] ? false : v.performance,
         mode,
         run,
         deep,

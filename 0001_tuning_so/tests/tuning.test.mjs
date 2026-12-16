@@ -13,7 +13,13 @@ import {
     budget,
 } from "../src/policy.mjs";
 import { request, config, models, skills } from "../src/claude.mjs";
-import { balanced, fast, saver, cpuIndex } from "../src/system.mjs";
+import {
+    balanced,
+    fast,
+    saver,
+    cpuIndex,
+    macHighPower,
+} from "../src/system.mjs";
 const linux = {
     so: "linux",
     cpu_pct: 76,
@@ -84,6 +90,7 @@ function mock(s, fail) {
 }
 test("Linux · limites", () =>
     assert.deepEqual(options(linux, deep), {
+        energia: "performance",
         autogrupo: 1,
         dirty_bg: 8,
         cache_vfs: 110,
@@ -151,7 +158,9 @@ test("Windows · sem escrita dupla", () =>
         energia: fast,
     }));
 test("Windows · TCP excluído", () =>
-    assert.deepEqual(options(win, { deep: true, tcpNormal: true }), {}));
+    assert.deepEqual(options(win, { deep: true, tcpNormal: true }), {
+        energia: fast,
+    }));
 test("Windows · compressão", () =>
     assert.deepEqual(
         options(
@@ -899,7 +908,6 @@ export function change(k,v){
         cli(
             "apply",
             "--deep",
-            "--performance",
             "--only",
             "energia",
             "--local",
@@ -1380,12 +1388,13 @@ test("O arquivo de setup bloqueia reinício e permite definir API antes do init"
     );
 });
 
-test("Guias mostram init, doctor, apply, audit e validate na mesma ordem", () => {
+test("Guias mostram init, doctor, plan, apply, audit e validate na mesma ordem", () => {
     const root = join(import.meta.dirname, "..");
     const commands = [
         "init",
         "doctor",
-        "apply --deep --seconds 30",
+        "plan --seconds 30",
+        "apply --seconds 30",
         "audit --seconds 30",
         "validate",
     ];
@@ -1421,11 +1430,11 @@ test("Guias mostram init, doctor, apply, audit e validate na mesma ordem", () =>
             [...prep.matchAll(/^node src\/tuning\.mjs (.+)$/gm)]
                 .map((m) => m[1])
                 .filter((v, i, a) => a.indexOf(v) === i),
-            ["setup", "config --opencode --apikey", "env"],
+            ["setup", "config --opencode --token", "env"],
             f,
         );
         assert.deepEqual(
-            [...steps.matchAll(/^node src\/tuning\.mjs (.+)$/gm)].map(
+            [...steps.split("#### Como desfazer")[0].matchAll(/^node src\/tuning\.mjs (.+)$/gm)].map(
                 (m) => m[1],
             ),
             commands,
@@ -1441,7 +1450,7 @@ test("Guias mostram init, doctor, apply, audit e validate na mesma ordem", () =>
         assert.ok(prep.includes("TUNING_NO_REBOOT=1"));
         for (const option of ["--apikey", "--token", "--from-env"])
             assert.ok(guide.includes("config " + option), f);
-        assert.ok(guide.includes("ANTHROPIC_API_KEY=abcdefghij********"), f);
+        assert.ok(guide.includes("ANTHROPIC_AUTH_TOKEN=abcdefghij********"), f);
     }
 });
 
@@ -1475,6 +1484,10 @@ test("Roteiro em host simulado preserva o ID do apply após o audit", (t) => {
         encoding: "utf8",
     });
     assert.equal(diagnostic.status, 0, diagnostic.stderr);
+    const simulation = m.cli("plan", "--local", "--seconds", "0");
+    assert.equal(simulation.status, 0, simulation.stderr);
+    assert.equal(m.state(), balanced);
+    assert.equal(m.cli("validate").status, 1);
     const applied = m.apply();
     assert.equal(applied.status, 0, applied.stderr);
     const id = runId(applied);
@@ -1744,9 +1757,10 @@ test("config alterna --apikey e --token sem eco e conserva o destino e os modelo
         assert.equal(r.status, 0, r.stderr);
         assert.ok(!(r.stdout + r.stderr).includes(value));
         const saved = { ...parseEnv(readFileSync(file, "utf8")) };
-        const label = args.includes("--token")
-            ? "Digite o token"
-            : "Digite a chave de API";
+        const label =
+            args.includes("--token") || saved.ANTHROPIC_BASE_URL === goURL
+                ? "Digite o token"
+                : "Digite a chave de API";
         const host = new URL(saved.ANTHROPIC_BASE_URL).host;
         assert.equal(
             r.stderr.trim(),
@@ -1804,11 +1818,7 @@ test("config alterna --apikey e --token sem eco e conserva o destino e os modelo
     assert.equal(go.ANTHROPIC_BASE_URL, goURL);
     assert.equal(go.ANTHROPIC_API_KEY, "");
     assert.equal(go.ANTHROPIC_AUTH_TOKEN, "teste-go");
-    assert.deepEqual(configure("teste-go", "--opencode", "--apikey"), {
-        ...go,
-        ANTHROPIC_API_KEY: "teste-go",
-        ANTHROPIC_AUTH_TOKEN: "",
-    });
+    assert.deepEqual(configure("teste-go", "--opencode", "--apikey"), go);
     for (const opts of [
         ["--token", "--apikey"],
         ["--opencode"],
@@ -1968,8 +1978,8 @@ test("config OpenCode grava o token informado e usa os modelos escolhidos do ini
         Array(4).fill("outro-modelo"),
     );
     config("--opencode", "--apikey", "segredo-chave");
-    assert.equal(env().ANTHROPIC_API_KEY, "segredo-chave");
-    assert.equal(env().ANTHROPIC_AUTH_TOKEN, "");
+    assert.equal(env().ANTHROPIC_AUTH_TOKEN, "segredo-chave");
+    assert.equal(env().ANTHROPIC_API_KEY, "");
     assert.equal(env().ANTHROPIC_MODELS, "");
     assert.equal(cli("init").status, 0);
     assert.deepEqual(settings(), profile("go"));
@@ -2040,7 +2050,6 @@ test("validate sem ID isola os terminais, aceita ID explícito e não muda a ref
             "--local",
             "--only",
             "energia",
-            "--performance",
             "--seconds",
             "0",
         );
@@ -2108,4 +2117,117 @@ test("validate não pula histórico incompleto e respeita a trava", (t) => {
     assert.match(locked.stderr, /escrita.lock/);
     assert.equal(m.read(".runs/escrita.lock"), "ocupado");
     assert.equal(m.state(), fast);
+});
+test("Desempenho · maior perfil disponível, sem forçar plano desconhecido ou bateria", () => {
+    for (const [s, alvo] of [
+        [linux, "performance"],
+        [win, fast],
+        [{ ...mac, alta_potencia: true }, 2],
+    ]) {
+        assert.deepEqual(options(s), { energia: alvo });
+        assert.deepEqual(options(s), options(s, { performance: true }));
+        assert.deepEqual(options(s, { performance: false }), {});
+        for (const diff of [
+            { tomada: false },
+            { tomada: null },
+            { cpu_pct: 49 },
+            { energia: alvo },
+            { energia: null },
+        ])
+            assert.deepEqual(options({ ...s, ...diff }), {});
+    }
+    assert.deepEqual(
+        options({
+            ...linux,
+            energia: "power-saver",
+            perfis: ["balanced", "power-saver"],
+        }),
+        { energia: "balanced" },
+    );
+    assert.deepEqual(
+        options({ ...win, energia: saver, perfis: [balanced, saver] }),
+        { energia: balanced },
+    );
+    assert.deepEqual(options({ ...win, perfis: [] }, deep), {});
+    assert.deepEqual(options({ ...win, energia: fast }, deep), {
+        cpu_max_ac: 100,
+    });
+    assert.deepEqual(
+        options({ ...win, energia: fast, cpu_max_ac: 100 }, deep),
+        {},
+    );
+    assert.deepEqual(
+        options({ ...win, energia: fast }, { deep: true, performance: false }),
+        {},
+    );
+    assert.deepEqual(options(linux, { swappiness: 50 }), { swappiness: 50 });
+});
+test("Desempenho · macOS exige suporte em AC e revalida antes da escrita", async () => {
+    assert.equal(
+        macHighPower(
+            "Capabilities for AC Power:\n lowpowermode\n highpowermode",
+        ),
+        true,
+    );
+    for (const cap of [
+        null,
+        "",
+        "Capabilities for Battery Power:\n highpowermode",
+        "Capabilities for AC Power:\n lowpowermode\nCapabilities for Battery Power:\n highpowermode",
+    ])
+        assert.equal(macHighPower(cap), false);
+    assert.equal(
+        valid("macos", "energia", { antes: 0, alvo: 2, chave: "lowpowermode" }),
+        false,
+    );
+    assert.deepEqual(options({ ...mac, energia: 0 }), {});
+    assert.deepEqual(
+        options({ ...mac, chave: "lowpowermode", alta_potencia: true }),
+        { energia: 0 },
+    );
+    for (const energia of [0, 1]) {
+        const s = { ...mac, energia, alta_potencia: true },
+            m = mock(s);
+        await apply(s, { energia: 2 }, {}, m.io);
+        assert.equal(m.state.energia, 2);
+        assert.deepEqual(await restore(m.rows(), m.io), []);
+        assert.deepEqual(m.state, s);
+        m.state.alta_potencia = false;
+        await assert.rejects(apply(s, { energia: 2 }, {}, m.io));
+        assert.equal(m.state.energia, energia);
+    }
+});
+test("Desempenho · CLI profunda por padrão, simulação, teto, validação e rollback", (t) => {
+    const m = simulatedHost(t);
+    m.write("mock.json", JSON.stringify({ ...win, perfis: [balanced] }));
+    const cpu = () => JSON.parse(m.read("mock.json")).cpu_max_ac;
+    const run = (mode, ...args) =>
+        m.cli(mode, "--local", "--seconds", "0", ...args);
+    for (const args of [
+        ["--basic", "--deep"],
+        ["--performance", "--no-performance"],
+    ])
+        assert.equal(run("plan", ...args).status, 1);
+    assert.equal(m.cli("audit", "--no-performance").status, 1);
+    for (const args of [
+        [],
+        ["--deep", "--performance"],
+        ["--basic"],
+        ["--no-performance"],
+    ]) {
+        const p = run("plan", ...args);
+        assert.equal(p.status, 0, p.stderr);
+        assert.deepEqual(
+            JSON.parse(m.read(".runs/" + runId(p) + "/plano.json")).plano,
+            args.length === 1 ? {} : { cpu_max_ac: 100 },
+        );
+        assert.equal(cpu(), 95);
+    }
+    const a = run("apply");
+    assert.equal(a.status, 0, a.stderr);
+    assert.equal(cpu(), 100);
+    assert.equal(m.cli("validate").status, 0);
+    assert.equal(m.cli("rollback", runId(a)).status, 0);
+    assert.equal(cpu(), 95);
+    assert.equal(existsSync(join(m.cwd, "unexpected")), false);
 });

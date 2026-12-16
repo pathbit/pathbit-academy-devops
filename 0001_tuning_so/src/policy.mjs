@@ -59,16 +59,26 @@ export function options(s, o = {}) {
     if (os === "windows" && !(s.commit_mib < 0.85 * s.limite_commit_mib))
         return filter();
     if (os === "linux" && s.psi_ram > 10) return {};
-    if (s.cpu_pct >= 50 && (!o.swappiness || o.performance)) {
+    const performance = o.performance ?? !o.swappiness;
+    if (s.cpu_pct >= 50 && performance) {
         if (os === "macos") {
             if (
+                s.chave === "powermode" &&
+                s.alta_potencia === true &&
+                [0, 1].includes(s.energia)
+            )
+                a.energia = 2;
+            else if (
                 s.energia === 1 &&
                 ["powermode", "lowpowermode"].includes(s.chave)
             )
                 a.energia = 0;
         } else {
             const [low, mid, high] = levels(os),
-                to = o.performance ? high : mid;
+                to =
+                    Array.isArray(s.perfis) && s.perfis.includes(high)
+                        ? high
+                        : mid;
             if (
                 [low, mid].includes(s.energia) &&
                 s.energia !== to &&
@@ -127,7 +137,9 @@ export function options(s, o = {}) {
     }
     if (os === "windows") {
         if (
-            o.performance &&
+            performance &&
+            Array.isArray(s.perfis) &&
+            s.perfis.includes(s.energia) &&
             s.cpu_pct >= 70 &&
             [balanced, fast].includes(s.energia) &&
             !a.energia &&
@@ -190,9 +202,10 @@ export function valid(os, k, { antes: x, alvo: y, chave, plano }) {
     if (k === "energia") {
         if (os === "macos")
             return (
-                ["powermode", "lowpowermode"].includes(chave) &&
-                x === 1 &&
-                y === 0
+                (["powermode", "lowpowermode"].includes(chave) &&
+                    x === 1 &&
+                    y === 0) ||
+                (chave === "powermode" && [0, 1].includes(x) && y === 2)
             );
         const [low, mid, high] = levels(os);
         return (

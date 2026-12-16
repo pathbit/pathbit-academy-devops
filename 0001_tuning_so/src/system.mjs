@@ -167,6 +167,12 @@ function linux() {
         psi_ram: psi("memory"),
     };
 }
+export function macHighPower(capabilities) {
+    const ac = capabilities
+        ?.split(/Capabilities for AC Power:/)[1]
+        ?.split(/Capabilities for /)[0];
+    return /^\s*highpowermode\s*$/m.test(ac ?? "");
+}
 function mac() {
     const ac =
         native(pm, "-g", "custom")
@@ -186,6 +192,9 @@ function mac() {
     }
     return {
         chave: mode?.[1] ?? null,
+        alta_potencia:
+            mode?.[1] === "powermode" &&
+            macHighPower(optional(() => native(pm, "-g", "cap"))),
         energia: mode ? +mode[2] : null,
         tomada: native(pm, "-g", "batt").includes("'AC Power'"),
         ram_mib: macCtl("hw.memsize") / 1048576,
@@ -342,7 +351,11 @@ export function change(k, v, s) {
         if (so === "macos") {
             check(
                 ["powermode", "lowpowermode"].includes(s.chave) &&
-                    [0, 1].includes(v),
+                    ([0, 1].includes(v) ||
+                        (v === 2 &&
+                            s.chave === "powermode" &&
+                            s.alta_potencia === true &&
+                            s.tomada === true)),
                 "Modo inválido",
             );
             return native("/usr/bin/sudo", "-n", pm, "-c", s.chave, String(v));

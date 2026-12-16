@@ -20,12 +20,12 @@ import {
 } from "./provider.mjs";
 import { check } from "./system.mjs";
 
-const usage = `node src/tuning.mjs config --opencode [--models "A,B"] (--apikey | --token)
+const usage = `node src/tuning.mjs config --opencode [--models "A,B"] --token
 node src/tuning.mjs config --url URL [--models "A,B,C,D"] (--apikey | --token)
 node src/tuning.mjs config --apikey | --token
 node src/tuning.mjs config --models "A,B" | --no-reboot 1
 node src/tuning.mjs config --from-env
-Escolha --apikey para ANTHROPIC_API_KEY ou --token para ANTHROPIC_AUTH_TOKEN.
+No OpenCode use --token e cole a chave sem Bearer. Para outras APIs escolha --apikey (ANTHROPIC_API_KEY) ou --token (ANTHROPIC_AUTH_TOKEN).
 Sem valor após --token ou --apikey, o terminal pede a credencial sem exibi-la.
 Um valor na linha de comando pode ficar no histórico do terminal.
 OpenCode usa o preset quando a URL é configurada sem --models.
@@ -238,10 +238,13 @@ export async function updateConfig(args) {
                 .join(",");
         }
         if (rotate) {
-            const token = imported
+            const inputToken = imported
                 ? !!imported.ANTHROPIC_AUTH_TOKEN?.trim()
                 : !!v.token;
-            const field = token ? "ANTHROPIC_AUTH_TOKEN" : "ANTHROPIC_API_KEY";
+            const token = opencode || inputToken;
+            const field = inputToken
+                ? "ANTHROPIC_AUTH_TOKEN"
+                : "ANTHROPIC_API_KEY";
             const key = imported
                 ? imported[field]?.trim()
                 : v.supplied?.trim() || (await secret(token, host));
