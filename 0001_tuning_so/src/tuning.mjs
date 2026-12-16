@@ -1,3 +1,5 @@
+import { workloads } from "./workloads.mjs";
+import { acquire, recover } from "./lock.mjs";
 import {
     benchmarkLines,
     benchmarkRecord,
@@ -17,7 +19,6 @@ import {
     readFileSync,
     writeFileSync,
     renameSync,
-    unlinkSync,
     existsSync,
     mkdirSync,
     lstatSync,
@@ -55,7 +56,7 @@ const host = createHash("sha256")
     .update(hostname() + "|" + so + "|" + root)
     .digest("hex");
 const describe =
-    "node src/tuning.mjs setup|config|configure|env|init|doctor|benchmark|plan|apply [--benchmark] [--auto-rollback]|audit|validate [ID]|rollback ID|teams|workflow|session [--deep | --basic] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance | --no-performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
+    "node src/tuning.mjs setup|config|configure|env|init|doctor|recover|benchmark|plan|apply [--benchmark] [--auto-rollback]|audit|validate [ID]|rollback ID|teams|workflow|session [--workloads cpu,memory,swap,compile,database,docker|all] [--deep | --basic] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance | --no-performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
 function parse() {
     const argspec = {};
     for (const k of [
@@ -73,6 +74,8 @@ function parse() {
     ])
         argspec[k] = { type: "boolean" };
     for (const k of [
+        "workloads",
+        "workload",
         "provider",
         "model",
         "models",
@@ -100,7 +103,10 @@ function parse() {
     if (v.help) {
         console.log(describe);
         console.log(
-            "benchmark mede CPU e memória sem alterar parâmetros. Todo apply com ajustes já inclui --benchmark e --auto-rollback. Queda de pelo menos 5% na mesma métrica em duas séries aciona a reversão. Saída 2 indica perda confirmada com restauração conferida.",
+            "recover arquiva uma escrita.lock órfã sem alterar parâmetros. Não encerra processos ativos.",
+        );
+        console.log(
+            "benchmark mede CPU e memória por padrão, sem alterar parâmetros. Selecione perfis com --workloads swap,compile,database ou use all para incluir Docker. Todo apply com ajustes já inclui --benchmark e --auto-rollback. Queda de pelo menos 5% na mesma métrica em duas séries aciona a reversão. Saída 2 indica perda confirmada com restauração conferida.",
         );
         console.log(
             "doctor --go-access consulta o uso no OpenCode Go sem chamar um modelo.",
@@ -124,6 +130,7 @@ function parse() {
             "env",
             "init",
             "doctor",
+            "recover",
             "benchmark",
             "audit",
             "plan",
@@ -151,7 +158,7 @@ function parse() {
         !(v.benchmark || v["auto-rollback"]) || mode === "apply",
         "--benchmark e --auto-rollback exigem apply.",
     );
-    if (mode === "setup" || mode === "env")
+    if (["setup", "env", "recover"].includes(mode))
         check(
             tokens.every((t) => t.kind !== "option"),
             mode + " não recebe opções.",
@@ -207,6 +214,10 @@ function parse() {
             "Filtro exige --deep.",
         );
     }
+    check(
+        !(v.workloads && v.workload),
+        "Escolha somente --workloads ou --workload.",
+    );
     if (v.quiet) check(mode === "session", "--quiet exige session.");
     if (deep || v.performance || v["no-performance"] || v.only || v.swappiness)
         check(
@@ -226,6 +237,7 @@ function parse() {
         );
     return {
         ...v,
+        workloads: workloads(v.workloads ?? v.workload, mode),
         performance: v["no-performance"] ? false : v.performance,
         mode,
         run,
@@ -456,6 +468,10 @@ function report(o, id, info) {
     if (review) {
         out.push(
             "",
+            "Cargas previstas para o apply · " + o.workloads.join(", "),
+        );
+        out.push(
+            "",
             "## Decisão",
             "",
             `Origem · ${review.modelo}. Motivo · ${review.motivo}. Turnos · ${show(review.turnos)}. Subagentes registrados · ${show(review.subagentes)}.`,
@@ -611,6 +627,7 @@ async function main() {
     }
     const noReboot = remote || o.mode !== "apply" || restartBlocked();
     dir(runs);
+    if (o.mode === "recover") return recover(runs, host);
     const terminal = terminalKey();
     const reference = join(runs, "terminal-" + terminal + ".json");
     const lock = join(runs, "escrita.lock");
@@ -618,7 +635,7 @@ async function main() {
     if (o.mode === "validate") {
         check(
             !existsSync(lock),
-            "Há uma escrita em andamento ou pendente. Confira escrita.lock antes de validar.",
+            "Há uma escrita em andamento ou pendente. Confira escrita.lock com node src/tuning.mjs recover antes de validar.",
         );
         if (automatic) o.run = lastApply(reference);
     }
@@ -658,10 +675,8 @@ async function main() {
     }
     console.log("Execução", id);
     if (o.run) console.log("Aplicação selecionada · " + o.run);
-    const owns = () =>
-        locked &&
-        lstatSync(lock, { throwIfNoEntry: false })?.isFile() &&
-        readFileSync(lock, "utf8") === id;
+    let lease;
+    const owns = () => lease?.owns() ?? false;
     const guard = () =>
         check(
             owns() && (recovering || !interrupted),
@@ -702,7 +717,11 @@ async function main() {
         );
     }
     async function measurePhase(phase) {
-        const values = await measureBenchmark(guard);
+        const values = await measureBenchmark(
+            guard,
+            o.workloads,
+            info.benchmark?.before,
+        );
         info.benchmark ??= {};
         info.benchmark[phase] = values;
         saveBenchmark();
@@ -740,11 +759,7 @@ async function main() {
     try {
         try {
             if (["apply", "rollback", "benchmark"].includes(o.mode)) {
-                check(
-                    !existsSync(lock),
-                    "Escrita bloqueada. Confira escrita.lock.",
-                );
-                writeFileSync(lock, id, { flag: "wx", mode: 0o600 });
+                lease = acquire(runs, host, id, o.mode, o.run);
                 locked = true;
                 if (process.platform !== "win32") process.on("SIGHUP", hangup);
                 if (o.mode === "apply") {
@@ -834,6 +849,7 @@ async function main() {
                     ...(o.mode === "apply" ? { terminal } : {}),
                     modelo: cfg ? cfg.model || "modelo do cliente" : "local",
                     provedor: cfg?.provider || "local",
+                    workloads: o.workloads,
                     candidatos: choices,
                     ...result,
                 };
@@ -1041,7 +1057,7 @@ async function main() {
         process.off("SIGHUP", hangup);
         process.off("SIGINT", hangup);
         process.off("SIGTERM", hangup);
-        if (owns()) unlinkSync(lock);
+        lease?.close();
     }
 }
 main().catch((e) => {

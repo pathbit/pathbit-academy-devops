@@ -1677,6 +1677,12 @@ test("Guias mostram init, doctor, plan, apply, audit e validate na mesma ordem",
         assert.match(guide, /por SSH/);
         assert.match(guide, /node src\/tuning\.mjs benchmark/);
         assert.match(guide, /rollback automático/);
+        assert.match(guide, /node src\/tuning\.mjs recover/);
+        if (f !== "../README.md")
+            assert.match(
+                guide,
+                /node src\/tuning\.mjs apply --seconds 30 --workloads all/,
+            );
         if (f === "../README.md") continue;
         assert.match(guide, /Como executar por SSH ou VS Code Remote SSH/);
         assert.doesNotMatch(
@@ -3149,4 +3155,280 @@ test("Benchmark · queda de CPU reverte o plano inteiro e confere as duas chaves
     const html = m.read(".runs/" + runId(r) + "/RELATORIO.html");
     assert.match(html, /class="down">-10%/);
     assert.match(html, /class="up">\+30%/);
+});
+
+import { workloads } from "../src/workloads.mjs";
+import { acquire } from "../src/lock.mjs";
+test("Recover · ativo, interrupção após a escrita e diário preservado", (t) => {
+    const m = simulatedHost(t, win, { SSH_TTY: "terminal" });
+    const sys = m.read("src/system.mjs");
+    m.write(
+        "src/system.mjs",
+        sys.replace(
+            'if(existsSync("fail")',
+            'process.exit(73);if(existsSync("fail")',
+        ),
+    );
+    const interrupted = m.apply();
+    assert.equal(
+        interrupted.status,
+        73,
+        interrupted.stderr + interrupted.stdout,
+    );
+    const file = ".runs/escrita.lock",
+        raw = m.read(file),
+        doc = JSON.parse(raw);
+    const journal = ".runs/" + doc.run + "/rollback.json",
+        old = m.read(journal);
+    assert.equal(m.state(), fast);
+    for (const patch of [
+        { pid: process.pid },
+        { host: "outro-clone" },
+        { pid: -1 },
+    ]) {
+        const content = JSON.stringify({ ...doc, ...patch });
+        m.write(file, content);
+        assert.equal(m.cli("recover").status, 1);
+        assert.equal(m.read(file), content);
+    }
+    m.write(file, raw);
+    const recovered = m.cli("recover");
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.match(recovered.stdout, new RegExp("rollback " + doc.run));
+    assert.equal(m.state(), fast);
+    assert.equal(m.read(journal), old);
+    assert.equal(existsSync(join(m.cwd, file)), false);
+    const backup = readdirSync(join(m.cwd, ".runs")).find((f) =>
+        f.endsWith(".lock.bak"),
+    );
+    assert.equal(m.read(".runs/" + backup), raw);
+    assert.equal(m.cli("recover").status, 0);
+    m.write("src/system.mjs", sys);
+    assert.equal(m.cli("rollback", doc.run).status, 0);
+    assert.equal(m.state(), balanced);
+});
+test("Recover · bloqueia outro processo durante uma transação mesmo sem o arquivo marcador", (t) => {
+    const m = simulatedHost(t);
+    const runs = join(m.cwd, ".runs");
+    mkdirSync(runs);
+    const { realpathSync, unlinkSync } = process.getBuiltinModule("node:fs");
+    const lease = acquire(
+        realpathSync(runs),
+        "teste",
+        "20261216T010203Z-00000001",
+        "benchmark",
+    );
+    try {
+        unlinkSync(join(runs, "escrita.lock"));
+        assert.equal(m.cli("recover").status, 1);
+        assert.equal(m.apply().status, 1);
+        assert.equal(m.state(), balanced);
+    } finally {
+        lease.close();
+    }
+    assert.equal(m.cli("recover").status, 0);
+});
+test("Recover · preserva marcadores desconhecidos e hard links", (t) => {
+    const m = simulatedHost(t);
+    mkdirSync(join(m.cwd, ".runs"));
+    const path = ".runs/escrita.lock";
+    for (const s of ["ocupado", "{", "../outro"]) {
+        m.write(path, s);
+        assert.equal(m.cli("recover").status, 1);
+        assert.equal(m.read(path), s);
+    }
+    m.write(path, "20261216T010203Z-00000001");
+    linkSync(join(m.cwd, path), join(m.cwd, "outro"));
+    assert.equal(m.cli("recover").status, 1);
+    assert.ok(existsSync(join(m.cwd, path)));
+});
+test("Workloads · seleção canônica, grupos e entrada inválida", (t) => {
+    assert.deepEqual(workloads("database", "benchmark"), ["database"]);
+    assert.deepEqual(workloads("database", "apply"), [
+        "cpu",
+        "ram",
+        "database",
+    ]);
+    assert.deepEqual(workloads("memory,compile", "plan"), [
+        "cpu",
+        "ram",
+        "compile",
+    ]);
+    assert.deepEqual(workloads("all", "apply"), [
+        "cpu",
+        "ram",
+        "swap",
+        "compile",
+        "database",
+        "docker",
+    ]);
+    for (const item of [
+        "cpu,cpu",
+        "cpu,",
+        "ram,memory",
+        "__proto__",
+        "docker --help",
+        "db;exit",
+        "all,ram",
+    ])
+        assert.throws(() => workloads(item, "benchmark"));
+    const m = simulatedHost(t);
+    for (const args of [
+        ["audit", "--workloads", "compile"],
+        ["apply", "--workloads", "cpu", "--workload", "ram"],
+        ["recover", "--seconds", "0"],
+        ["benchmark", "--workloads", "docker run"],
+    ])
+        assert.equal(m.cli(...args).status, 1);
+    assert.equal(existsSync(join(m.cwd, ".runs")), false);
+});
+test("Workloads · compilação V8 e SQLite reais com referência independente", (t) => {
+    const m = simulatedHost(t);
+    const r = m.cli("benchmark", "--workloads", "compile,database");
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const before = JSON.parse(m.read(".runs/" + runId(r) + "/benchmark.json"))
+        .data.before;
+    assert.deepEqual(Object.keys(before), ["compile", "database"]);
+    for (const a of Object.values(before))
+        assert.ok(a.length === 7 && a.every((n) => n > 0));
+    assert.match(r.stdout, /compilações\/s/);
+    assert.match(r.stdout, /transações\/s/);
+});
+for (const key of ["swap", "compile", "database", "docker"]) {
+    test(
+        "Workloads · regressão exclusiva de " +
+            key +
+            " aciona reversão e nova série",
+        (t) => {
+            const m = simulatedHost(t);
+            const mod = m.read("src/workloads.mjs");
+            m.write(
+                "src/workloads.mjs",
+                mod.slice(
+                    0,
+                    mod.indexOf("export async function extraWorkloads"),
+                ) +
+                    `
+   import {readFileSync,writeFileSync} from 'node:fs';
+   export async function extraWorkloads(guard,keys,out){
+     const seq=JSON.parse(readFileSync("extra.json"));
+     const value=seq.shift();
+     writeFileSync("extra.json",JSON.stringify(seq));
+     if(!keys.includes("${key}"))throw Error("Carga original ausente");
+     out["${key}"]=Array(7).fill(value);
+     if(keys.includes("swap"))out.paging={input:0,output:1,start:2,end:3,readRate:null,writeRate:null};
+     if(keys.includes("docker"))out.image="sha256:"+"a".repeat(64);
+   }`,
+            );
+            m.write("extra.json", "[100,80,85,101]");
+            const result = m.cli(
+                "apply",
+                "--local",
+                "--only",
+                "energia",
+                "--seconds",
+                "0",
+                "--workloads",
+                key,
+            );
+            assert.equal(result.status, 2, result.stderr + result.stdout);
+            assert.equal(m.state(), balanced);
+            assert.match(result.stdout, /Restaurados 1/);
+            assert.equal(m.read("extra.json"), "[]");
+            const folder = ".runs/" + runId(result) + "/";
+            assert.equal(
+                JSON.parse(m.read(folder + "benchmark.json")).data.restored[
+                    key
+                ][3],
+                101,
+            );
+            assert.match(m.read(folder + "RELATORIO.html"), /Após rollback/);
+        },
+    );
+}
+test("Workloads · Docker remoto recusado antes de gravar", (t) => {
+    const m = simulatedHost(t, win, {
+        DOCKER_HOST: "tcp://invalid.example:1234",
+    });
+    const r = m.cli(
+        "apply",
+        "--local",
+        "--only",
+        "energia",
+        "--seconds",
+        "0",
+        "--workloads",
+        "docker",
+    );
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stdout, /Docker exige/);
+    assert.equal(m.state(), balanced);
+    assert.equal(
+        existsSync(join(m.cwd, ".runs", runId(r), "rollback.json")),
+        false,
+    );
+});
+
+test("Workloads · indisponibilidade após a escrita não impede restauração nem conferência", (t) => {
+    const m = simulatedHost(t);
+    const mod = m.read("src/workloads.mjs");
+    m.write(
+        "src/workloads.mjs",
+        mod.slice(0, mod.indexOf("export async function extraWorkloads")) +
+            `
+  export async function extraWorkloads(guard,keys,out,baseline){
+    if(baseline)throw Error("Docker indisponível");
+    out.image="sha256:"+"a".repeat(64);
+    out.docker=Array(7).fill(4);
+  }`,
+    );
+    const r = m.cli(
+        "apply",
+        "--only",
+        "energia",
+        "--local",
+        "--seconds",
+        "0",
+        "--workloads",
+        "docker",
+    );
+    assert.equal(r.status, 1, r.stdout);
+    assert.equal(m.state(), balanced);
+    assert.match(r.stdout, /Restaurados 1/);
+    assert.match(r.stdout, /Desempenho final sem confirmação/);
+    assert.equal(existsSync(join(m.cwd, ".runs/escrita.lock")), false);
+});
+test("Workloads · rollback manual repete os perfis do diário de medições", (t) => {
+    const m = simulatedHost(t);
+    const mod = m.read("src/workloads.mjs");
+    m.write(
+        "src/workloads.mjs",
+        mod.slice(0, mod.indexOf("export async function extraWorkloads")) +
+            `
+ export async function extraWorkloads(guard,keys,out){
+  if(keys.includes("compile"))out.compile=Array(7).fill(999);
+ }`,
+    );
+    const r = m.cli(
+        "apply",
+        "--only",
+        "energia",
+        "--local",
+        "--seconds",
+        "0",
+        "--workloads",
+        "compile",
+    );
+    assert.equal(r.status, 0, r.stdout);
+    const v = m.cli("validate", runId(r));
+    assert.equal(v.status, 0, v.stdout);
+    assert.match(v.stdout, /JavaScript V8/);
+    const undo = m.cli("rollback", runId(r));
+    assert.equal(undo.status, 0, undo.stdout);
+    assert.equal(
+        JSON.parse(m.read(".runs/" + runId(undo) + "/benchmark.json")).data
+            .restored.compile[3],
+        999,
+    );
+    assert.equal(m.state(), balanced);
 });

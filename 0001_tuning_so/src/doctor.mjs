@@ -82,7 +82,7 @@ export async function doctor({ local, "go-access": access }) {
     accessSync(existsSync(runs) ? runs : root, constants.W_OK);
     check(
         !lstatSync(join(runs, "escrita.lock"), { throwIfNoEntry: false }),
-        "Escrita bloqueada. Confira escrita.lock e o último relatório.",
+        "Escrita bloqueada. Confira escrita.lock com node src/tuning.mjs recover e leia o último relatório.",
     );
     if (existsSync(join(root, "..", ".git"))) {
         for (const f of [file, ".runs/relatorio", ".claude/provider.local.env"])

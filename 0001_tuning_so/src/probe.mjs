@@ -16,7 +16,7 @@ function measure(work, bytes) {
 
 // Uma thread. Reutilize os buffers grandes e ceda o controle entre medições
 // para que o executor possa tratar sinais e conferir a trava.
-export async function probe(guard) {
+export async function probe(guard, keys) {
     if (process.availableMemory() < 256 * MiB)
         throw Error("Benchmark suspenso. Menos de 256 MiB disponíveis.");
     const source = Buffer.alloc(8 * MiB),
@@ -29,17 +29,20 @@ export async function probe(guard) {
             throw Error("Dados divergentes na descompressão.");
     };
     const copy = () => source.copy(target);
-    const samples = { cpu: [], ram: [] };
+    const samples = {};
+    if (keys.includes("cpu")) samples.cpu = [];
+    if (keys.includes("ram")) samples.ram = [];
     for (let i = 0; i <= 7; i++) {
         guard();
-        const c = measure(cpu, block.length);
+        const c = samples.cpu && measure(cpu, block.length);
         await setImmediate();
         guard();
-        const m = measure(copy, source.length);
-        if (!source.equals(target)) throw Error("Cópia de memória divergente.");
+        const m = samples.ram && measure(copy, source.length);
+        if (samples.ram && !source.equals(target))
+            throw Error("Cópia de memória divergente.");
         if (i) {
-            samples.cpu.push(c);
-            samples.ram.push(m);
+            samples.cpu?.push(c);
+            samples.ram?.push(m);
         }
         await setImmediate();
     }

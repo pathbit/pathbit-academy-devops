@@ -190,6 +190,8 @@ export TUNING_NO_REBOOT=1
 
 Se a sessão cair durante a escrita, confira primeiro se o processo continua ativo. Ao receber `SIGHUP`, o executor tenta desfazer o que já registrou durante o `apply` ou terminar um `rollback` em andamento. Uma interrupção forçada pode impedir a recuperação. Confira `RELATORIO.md`, `rollback.json` e a trava `.runs/escrita.lock` antes de repetir qualquer comando de escrita. Nunca remova a trava enquanto houver uma operação ativa.
 
+Se encontrar uma trava após uma interrupção, siga [Como recuperar uma escrita interrompida](#como-recuperar-uma-escrita-interrompida).
+
 ### 4. Aplique o tuning
 
 **É aqui que os ajustes podem ser gravados.** Mantenha a mesma tarefa em execução. O laboratório aceita o PowerShell com ou sem elevação. Se o ajuste exigir uma permissão do Windows, use uma sessão que já tenha essa autorização. Para a conferência e o rollback, preserve o clone e o acesso aos arquivos daquela execução.
@@ -219,13 +221,15 @@ O executor mede a máquina, consulta o Claude Code e confere as condições de c
 
 **O próprio `apply` cuida da medição e da reversão nos três sistemas.** Se houver ajustes selecionados, ele aquece a carga e mede a referência antes da primeira escrita. Confere de novo as condições de cada ajuste, grava o diário e aplica o plano. Em seguida, executa a mesma carga com os novos parâmetros. Um plano vazio dispensa o benchmark comparativo. O modelo não escolhe o limite de perda.
 
+O padrão é CPU e memória. Você pode [escolher as cargas do benchmark](#como-escolher-as-cargas-do-benchmark) para incluir paginação, compilação, banco de dados e Docker com `--workloads`.
+
 | Medição | O que entra na decisão |
 | --- | --- |
 | CPU | Quantos MiB de entrada por segundo uma thread consegue comprimir com DEFLATE, descomprimir e conferir em blocos de 512 KiB. |
 | Memória | Quantos MiB por segundo o processo copia entre dois buffers de 8 MiB. A hierarquia de cache também influencia esse valor. |
 | Swap e paginação | A coleta do SO mostra o uso de swap e a atividade de paginação disponível. O teste não força falta de RAM nem usa a ocupação da swap como gatilho para reverter. |
 
-Cada série descarta o aquecimento e usa a mediana de sete rodadas por métrica. Quanto maior a vazão em MiB/s, melhor. Para cada coluna, a variação é `100 × (mediana da etapa / mediana inicial − 1)`. A decisão usa valores sem arredondamento.
+Cada série descarta o aquecimento e usa a mediana de sete rodadas por métrica. Quanto maior a vazão na unidade indicada, melhor. Para cada coluna, a variação é `100 × (mediana da etapa / mediana inicial − 1)`. A decisão usa valores sem arredondamento.
 
 **Quando ele desfaz?** Se uma mediana cair pelo menos 5%, o executor repete a série inteira. Se a mesma métrica ficar novamente em 95% da referência ou abaixo, ele tenta desfazer todos os ajustes daquela aplicação em ordem inversa. Um ganho em memória não compensa uma perda confirmada em CPU. Se a queda não se repetir na mesma métrica, o resultado fica inconclusivo e o ajuste permanece. Mantenha a carga externa estável. Concorrência, temperatura e cache podem afetar até duas séries seguidas.
 
@@ -239,7 +243,7 @@ Por exemplo, com 200 MiB/s antes do ajuste, 190 e 189 MiB/s nas duas séries aci
 | `2` | Houve perda confirmada. O executor desfez a aplicação, conferiu os valores originais e concluiu a nova medição. Pare aqui e abra o relatório desse `apply`. |
 | `1` | Houve uma falha ou pendência. Se a referência falhar, não há escrita. Se a medição falhar após uma escrita, o executor tenta reverter. Confira o diário e o relatório antes de repetir. |
 
-Em `RELATORIO.html` e `RELATORIO.md`, leia **Benchmark de CPU e memória** e **Verificação automática do rollback**. As duas respostas são independentes. Mesmo com todos os parâmetros restaurados, a vazão pode continuar abaixo da referência. Se a medição final falhar, o programa ainda confere os parâmetros e retorna `1`. As sete amostras de cada série ficam em `.runs/ID/benchmark.json`. O caminho do relatório aparece no terminal.
+Em `RELATORIO.html` e `RELATORIO.md`, leia **Benchmark por carga de trabalho** e **Verificação automática do rollback**. As duas respostas são independentes. Mesmo com todos os parâmetros restaurados, a vazão pode continuar abaixo da referência. Se a medição final falhar, o programa ainda confere os parâmetros e retorna `1`. As sete amostras de cada série ficam em `.runs/ID/benchmark.json`. O caminho do relatório aparece no terminal.
 
 ### 5. Meça a máquina depois do tuning
 
@@ -272,7 +276,7 @@ O terminal mostra dois caminhos na pasta `.runs/ID` da validação. Escolha o fo
 | Terminal ou servidor sem interface gráfica | `RELATORIO.md` | Use `cat "caminho/RELATORIO.md"` no Linux e no macOS ou `Get-Content -Encoding UTF8 "caminho/RELATORIO.md"` no PowerShell. Substitua o caminho pelo exibido. |
 | Computador com navegador | `RELATORIO.html` | Abra o arquivo local com um duplo clique ou use a opção de abrir arquivo no navegador. Funciona offline. |
 
-Leia primeiro **Resultado medido durante o apply**. A comparação recupera as duas coletas da aplicação original. Em seguida, **Validação do tuning** mostra se os alvos continuam ativos agora. Se faltar uma coleta confiável, o programa indica que a comparação está indisponível. Isso também pode ocorrer em aplicações antigas.
+Confira **Benchmark por carga de trabalho** e depois **Resultado medido durante o apply**. A comparação recupera as duas coletas da aplicação original. Em seguida, **Validação do tuning** mostra se os alvos continuam ativos agora. Se faltar uma coleta confiável, o programa indica que a comparação está indisponível. Isso também pode ocorrer em aplicações antigas.
 
 Por exemplo, se a vazão SHA-256 subir de 200 para 225 MiB/s, a sonda ganhou 12,5%. Se a CPU cair de 80% para 75%, o uso caiu 5 pontos percentuais. Uma diferença na RAM ou na swap indica mudança de uso. Para saber se a tarefa ficou mais rápida, cronometre a mesma carga várias vezes e compare as medianas.
 
@@ -321,6 +325,73 @@ Se outro processo escolheu um terceiro valor, o executor o preserva. Com pendên
 Com uma referência válida, o rollback manual também repete o benchmark e mostra **Após rollback** no relatório da reversão. Um histórico antigo ou um `benchmark.json` inválido não impede restaurar e conferir os parâmetros pelo diário. CPU, memória livre e vazão variam com a carga. **Não é preciso rodar `validate` após o rollback.** Esse comando compara o estado atual com os alvos do `apply` e pode indicar divergência justamente porque a reversão deu certo.
 
 ## Referência e opções avançadas
+
+### Como recuperar uma escrita interrompida
+
+O Windows fechou durante um `apply` e o `doctor` encontrou `.runs/escrita.lock`? Volte ao mesmo clone e à mesma máquina. Na pasta `0001_tuning_so`, execute no PowerShell, no Linux ou no macOS, inclusive por SSH.
+
+```sh
+git pull --ff-only
+node src/tuning.mjs recover
+```
+
+O primeiro comando atualiza uma instalação antiga. O segundo não consulta a IA, não encerra processos, não reinicia e não altera parâmetros. Se o arquivo já não existir, o comando apenas informa que não há trava pendente. Evite apagar a trava ou encerrar todos os processos Node. Outros serviços e até o VS Code podem depender deles.
+
+| O que apareceu | Como prosseguir |
+| --- | --- |
+| Operação ativa ou PID inacessível | Aguarde o processo terminar. Confira a janela original. O executor preserva a trava quando não consegue confirmar a interrupção. |
+| Trava órfã arquivada | O marcador original fica em `.runs/escrita-….lock.bak`. Preserve a pasta `.runs`. |
+| Diário identificado | Use o `validate ID` sugerido para conferir os alvos. Se a execução ficou parcial ou você deseja voltar ao estado anterior, use o `rollback ID` indicado. A reversão confere os valores automaticamente. |
+| Sem diário identificado | Confira o último relatório. Uma interrupção de `benchmark` ou antes da primeira escrita pode não ter diário. Se a versão antiga foi interrompida durante um rollback, recupere o ID do `apply` original. |
+| Arquivo inválido, redirecionado ou de outro clone | Preserve a evidência. Confira a máquina, o caminho, a conta e as permissões da pasta antes de prosseguir. |
+
+Depois de resolver as pendências, execute `node src/tuning.mjs doctor --local` e refaça o plano. **Recuperar a trava não desfaz o tuning.** Nenhuma conclusão sobre o estado do sistema depende da idade do arquivo.
+
+A versão atual registra ID, PID, horário, operação e um identificador do host e do clone. Uma transação exclusiva do SQLite local impede que dois processos deste clone façam a recuperação e a escrita ao mesmo tempo. O sistema solta a transação quando o processo termina. Para marcadores antigos que contêm somente o ID, o programa também procura outro executor ativo. Trabalhe em uma pasta local da máquina alvo. Clones independentes não compartilham a mesma trava.
+
+### Como escolher as cargas do benchmark
+
+Na máquina de desenvolvimento, medir compilação pode ser mais útil do que medir a inicialização de um contêiner. No servidor de banco, uma consulta sintética ajuda a observar concorrência de CPU e memória. Para começar, escolha uma carga curta e mantenha o trabalho externo estável.
+
+| Nome em `--workloads` | Trabalho medido | Interpretação |
+| --- | --- | --- |
+| `cpu` | Compressão e descompressão DEFLATE | MiB/s em uma thread |
+| `memory` ou `ram` | Cópia verificada entre dois buffers de 8 MiB | MiB/s, com influência do cache |
+| `swap` | Leitura e escrita distribuídas por páginas em 48 MiB | Milhões de acessos por segundo e telemetria de paginação do SO |
+| `compile` | Compilação de JavaScript gerado localmente pelo V8 e criação do cache de código | Compilações por segundo, sem abrir o repositório da sua aplicação |
+| `database` | Transações com atualização e leitura conferida em uma tabela SQLite de 4.096 linhas em memória | Transações por segundo, sem credenciais ou conexão com bancos do usuário |
+| `docker` | Criação, execução de SHA-256 e remoção de um contêiner Linux | Ciclos por segundo, incluindo o custo do cliente e do mecanismo Docker |
+
+**Para medir sem gravar ajustes**, escolha uma linha. O comando aceita a mesma sintaxe no Windows, Linux e macOS. Use nomes separados por vírgula, sem espaços.
+
+```sh
+node src/tuning.mjs benchmark --workloads compile
+node src/tuning.mjs benchmark --workloads swap,database
+node src/tuning.mjs benchmark --workloads cpu,memory,swap,compile,database
+```
+
+**Para usar a carga na decisão de rollback**, substitua as etapas 3 e 4 pelas linhas correspondentes. O `plan` registra a seleção sem executar a carga. O `apply` faz nova análise e usa os perfis informados nessa chamada. CPU e memória continuam ativos no `apply`, inclusive quando a lista contém apenas perfis adicionais.
+
+```sh
+node src/tuning.mjs plan --seconds 30 --workloads swap,compile,database
+node src/tuning.mjs apply --seconds 30 --workloads swap,compile,database
+```
+
+**Para incluir Docker**, use um mecanismo local com suporte a contêineres Linux e a imagem confiável `alpine:3.21`. No Windows, selecione contêineres Linux no Docker Desktop. O executor não instala o Docker, não inicia o serviço e não baixa imagens. Se precisar preparar a imagem, execute `docker pull alpine:3.21` por conta própria. O download é uma etapa separada.
+
+```sh
+docker image inspect alpine:3.21
+node src/tuning.mjs benchmark --workloads docker
+node src/tuning.mjs plan --seconds 30 --workloads all
+node src/tuning.mjs apply --seconds 30 --workloads all
+```
+
+O perfil `all` exige os seis testes. Sem Docker, prefira a lista de cinco perfis. O contêiner usa uma CPU, limite de 64 MiB, usuário sem privilégios, raiz somente leitura, rede desativada e nenhum volume do host. Uma série executa oito contêineres em sequência, incluindo o aquecimento. O ID da imagem precisa permanecer igual durante toda a comparação. Falha de um perfil solicitado interrompe a referência antes da escrita ou inicia a tentativa de reversão se o ajuste já foi gravado.
+
+**Como interpretar o perfil de swap?** O programa verifica se há pelo menos 384 MiB disponíveis para iniciar esse perfil. A decisão usa a vazão dos acessos a páginas. O relatório mostra separadamente a ocupação de swap e os contadores do sistema. No Linux e no macOS, confira entradas e saídas de páginas. No Windows, as taxas de leitura e gravação incluem arquivos mapeados. Se não houve paginação, a rodada mede páginas residentes. O programa não força esgotamento de memória, não cria swap e não mede diretamente a velocidade do dispositivo de swap.
+
+Cada carga tem sua própria mediana. Se uma delas perder pelo menos 5% nas duas séries, a reversão alcança todo o plano. O `validate` reapresenta os dados salvos. O `rollback ID` usa a seleção original para a medição final. Mesmo se o Docker ficar indisponível, a restauração dos parâmetros é tentada primeiro. O relatório indica se a medição final ficou incompleta.
+
 
 As próximas seções detalham alternativas ao roteiro acima. Use apenas as que se aplicam ao seu caso.
 
@@ -589,7 +660,8 @@ Depois de revisar, substitua `plan` por `apply` para aplicar. **`--local` seleci
 | `init` | Gera `.claude/settings.local.json` no módulo, sem chave. Preserva arquivos personalizados e alterna entre presets conhecidos. |
 | `doctor` | Verifica se o projeto está pronto sem chamar um modelo. `--local` dispensa a autenticação. |
 | `plan` | Simula com IA. Registra candidatos e decisão, sem alterar parâmetros. |
-| `benchmark` | Mede CPU e cópia de memória sem IA e sem alterar parâmetros. |
+| `recover` | Arquiva uma trava órfã e preserva o diário sem efetuar alterações no SO. |
+| `benchmark` | Mede CPU e memória ou os perfis de `--workloads` sem IA e sem alterar parâmetros. |
 | `apply` | Mede antes e depois de ajustar. Reverte perdas confirmadas e confere a restauração. Pode terminar sem alteração. |
 | `audit` ou sem argumentos | Duas coletas locais e um relatório. Dispensa Claude e chave. |
 | `validate [ID]` | Compara os valores atuais com os alvos do último `apply` deste terminal ou da execução indicada. |
@@ -645,7 +717,7 @@ A reversão aceita os valores registrados para o mesmo nome de host, sistema e c
 | Nenhum candidato | Leia a seção de critérios. Verifique a tomada, a carga sustentada, a pressão de memória e os perfis disponíveis. Em desktop Linux sem sensor, veja `TUNING_FIXED_AC` no artigo. |
 | Falha de `sudo` ou `powercfg` | Confira a política da estação. Para `pmset` ou `sysctl`, valide `sudo -v` previamente. No Windows, confirme a autorização do terminal para o ajuste específico. |
 | Falta `powerprofilesctl` | A parte de energia exige esse utilitário no caminho `/usr/bin/powerprofilesctl` e o serviço correspondente. O diagnóstico de CPU e memória funciona sem ele. |
-| `escrita.lock` após interrupção | Confirme que não existe outro ajuste ativo neste clone. Leia o ID no arquivo, preserve-o renomeando o lock para um nome livre e confira `.runs/ID/rollback.json`. Se houver registro, execute `rollback ID`. |
+| `escrita.lock` após interrupção | Execute `node src/tuning.mjs recover`. [Confira como interpretar o resultado](#como-recuperar-uma-escrita-interrompida). |
 | `validate` divergiu depois do boot | Compare com o valor anterior. A swappiness temporária e perfis definidos por políticas podem ter sido restaurados. |
 | Comando de reinício recusado | O relatório já foi salvo. Confira a autorização do sistema. O agente não repete nem força a solicitação. |
 
@@ -664,6 +736,8 @@ Na pasta deste artigo, execute `node --test tests/tuning.test.mjs`. A suíte sim
 - [CLAUDE.md](CLAUDE.md) e [skills](.claude/skills/) definem o contrato e as metas por sistema.
 - [src/config.mjs](src/config.mjs) atualiza a configuração local sem editor.
 - [src/doctor.mjs](src/doctor.mjs) verifica o ambiente e [src/provider.mjs](src/provider.mjs) prepara as credenciais e os aliases.
+- [src/lock.mjs](src/lock.mjs) controla a exclusão mútua e a recuperação de uma trava órfã.
+- [src/workloads.mjs](src/workloads.mjs) implementa paginação, compilação, SQLite e Docker.
 - [src/probe.mjs](src/probe.mjs) executa as cargas de CPU e memória.
 - [src/benchmark.mjs](src/benchmark.mjs) compara as medianas e identifica perdas confirmadas.
 - [src/report.mjs](src/report.mjs) compara as coletas e gera a versão HTML local.

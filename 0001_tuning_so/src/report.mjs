@@ -132,7 +132,8 @@ export function htmlReport(md) {
             function cellValue(value, index) {
                 const text = escape(value.trim());
                 if (
-                    ["Variação CPU", "Variação RAM"].includes(labels[index]) &&
+                    labels[index] === "Variação" &&
+                    labels[1]?.startsWith("Vazão (") &&
                     /^[+-]/.test(text)
                 ) {
                     const tone = text.startsWith("-") ? "down" : "up";
@@ -210,7 +211,7 @@ td,th{padding:10px 12px;text-align:right;border-bottom:1px solid #d6e2e8;max-wid
 td:first-child,th:first-child{text-align:left;font-weight:600}thead{background:#20445c;color:white}tbody tr:nth-child(even){background:#f2f6f8}
 .up,.down{font-weight:650;white-space:nowrap;padding:2px 6px;border-radius:4px}.up{color:#085b45;background:#dcf6ea}.down{color:#913a14;background:#ffeddf}
 tr{break-inside:avoid}pre{white-space:pre-wrap;padding:12px;background:#eff5f9;font-size:.9rem}
-@media screen and (max-width:640px){main{margin:0}body{font-size:15px}thead{position:absolute;clip-path:inset(100%)}table,tbody,tr{display:block}td{max-width:none;display:flex;justify-content:space-between;gap:14px;padding:6px 10px;border:none}td:first-child{background:#21445b;color:white}td:not(:first-child)::before{content:attr(data-label);color:#45606e;text-align:left}}
+@media screen and (max-width:640px){main{margin:0}body{font-size:15px}thead{position:absolute;clip-path:inset(100%)}td:first-child::before{content:attr(data-label);text-align:left;color:#bdeee6}table,tbody,tr{display:block}td{max-width:none;display:flex;justify-content:space-between;gap:14px;padding:6px 10px;border:none}td:first-child{background:#21445b;color:white}td:not(:first-child)::before{content:attr(data-label);color:#45606e;text-align:left}}
 @media print{main{margin:0;box-shadow:none}body,header,thead,header span{background:white;color:black}.scroll{overflow:visible}td,th{font-size:10pt;padding:4px}}
 </style></head><body><main><header><span>DESEMPENHO DO SISTEMA</span><h1>${title}</h1></header><article>
 ${body.join("\n")}
