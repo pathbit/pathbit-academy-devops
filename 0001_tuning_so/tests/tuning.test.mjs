@@ -2547,3 +2547,89 @@ test("doctor --go-access · opções locais e outros comandos não consultam a A
         assert.match(r.stderr, /Use doctor --go-access/);
     }
 });
+
+test("Equipe · entregas automáticas devem coincidir com os turnos de cada colega", () => {
+    const leader = [
+        ...pair("Skill", "s", { skill: "tuning-windows" }),
+        ...pair("mcp__tuning__diagnostico", "d"),
+    ];
+    function delivery(from, text, isSidechain) {
+        return {
+            type: "user",
+            rowSource: "recorded",
+            isSidechain,
+            message: {
+                content:
+                    '<teammate-message teammate_id="' +
+                    from +
+                    '">' +
+                    text +
+                    "</teammate-message>",
+            },
+        };
+    }
+    const peers = ["os-cpu", "os-retorno"].map((name, i) => {
+        const id = "a" + name + "-123",
+            message = "Confira o outro parecer " + i;
+        const reply = (text) => ({
+            agentId: id,
+            isSidechain: true,
+            type: "assistant",
+            message: {
+                stop_reason: "end_turn",
+                content: [{ type: "text", text }],
+            },
+        });
+        const notice = (result) =>
+            delivery(
+                name,
+                JSON.stringify({
+                    type: "idle_notification",
+                    from: name,
+                    idleReason: "available",
+                    result,
+                }),
+                false,
+            );
+        const first = name + " parecer",
+            second = name + " confirmação";
+        leader.push(
+            ...pair("Agent", name, {
+                name,
+                subagent_type: i ? "tuning-rollback" : "tuning-performance",
+            }),
+            notice(first),
+            ...pair("SendMessage", id, { to: id, message }),
+            notice(second),
+        );
+        return {
+            id,
+            events: [
+                reply(first),
+                { agentId: id, ...delivery("team-lead", message, true) },
+                reply(second),
+            ],
+        };
+    });
+    leader.push(...pair("mcp__tuning__validar", "v"));
+    assert.match(checkTeam(leader, peers, "windows"), /os-cpu/);
+    for (const change of [
+        (l, p) => p[1].events.pop(),
+        (l, p) => p[0].events.reverse(),
+        (l, p) => (p[0].events[1].message.content = "outro"),
+        (l, p) => (p[1].events[0].agentId = p[0].id),
+        (l, p) => (p[1].events[2].message.content[0].text = "outra"),
+        (l, p) => (p[1].events[0].message.stop_reason = "max_tokens"),
+        (l) => (l[6].rowSource = "manual"),
+        (l) =>
+            (l[6].message.content = l[6].message.content.replace(
+                "os-cpu",
+                "os-retorno",
+            )),
+        (l) => l.push(...l.splice(9, 1)),
+    ]) {
+        const [l, p] = structuredClone([leader, peers]);
+        change(l, p);
+        assert.throws(() => checkTeam(l, p, "windows"), /Faltam/);
+    }
+});

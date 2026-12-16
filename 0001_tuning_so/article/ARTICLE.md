@@ -814,6 +814,8 @@ O lançador abre o Claude Code CLI interativo com `/tuning`, configuração `in-
 
 Em `teams`, a primeira abertura pode pedir tema, confiança na pasta e confirmação do modo de permissões. Confira o caminho e use um ambiente isolado. O aviso `Instruction file not loaded` para `CLAUDE.md` ou `AGENTS.md` pode aparecer porque o perfil bloqueia `Read`. Mantenha o bloqueio. O lançador fornece as regras da decisão e a skill `/tuning` orienta a equipe. Confira as ações com `node src/validate.mjs --team ID` após sair.
 
+O CLI pode entregar as respostas dos colegas ao líder automaticamente. Nessa modalidade, o verificador compara o texto de cada parecer e de cada confirmação com o turno concluído do colega. Confere também a mensagem enviada pelo líder no histórico de quem a recebeu e a ordem das entregas antes da validação MCP. A ausência de uma resposta ou uma alteração no texto invalida a prova. Clientes que registram as duas respostas explícitas de cada colega por `SendMessage` continuam compatíveis.
+
 #### Como sabemos se o Claude realmente criou a equipe?
 
 Dois revisores em segundo plano bastam para provar que uma equipe se formou? Confira se o líder enviou mensagens a cada colega e recebeu as respostas. Confira também o resultado do MCP. Em um teste, o modelo preencheu `motivo` com um parágrafo. O servidor recusou o valor porque o campo exige um código do contrato.

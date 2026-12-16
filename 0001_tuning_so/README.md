@@ -423,6 +423,8 @@ Para abrir a revisão interativa, rode `node src/tuning.mjs teams`. O lançador 
 
 Em `teams`, a primeira abertura pode pedir tema, confiança na pasta e confirmação do modo de permissões. Confira o caminho e use um ambiente isolado. O aviso `Instruction file not loaded` para `CLAUDE.md` ou `AGENTS.md` pode aparecer porque o perfil bloqueia `Read`. Mantenha o bloqueio. O lançador fornece as regras da decisão e a skill `/tuning` orienta a equipe. Confira as ações com `node src/validate.mjs --team ID` após sair.
 
+O CLI pode entregar as respostas dos colegas ao líder automaticamente. Nessa modalidade, o verificador compara o texto de cada parecer e de cada confirmação com o turno concluído do colega. Confere também a mensagem enviada pelo líder no histórico de quem a recebeu e a ordem das entregas antes da validação MCP. A ausência de uma resposta ou uma alteração no texto invalida a prova. Clientes que registram as duas respostas explícitas de cada colega por `SendMessage` continuam compatíveis.
+
 ## Testes opcionais do projeto e das integrações
 
 O script `src/validate.mjs` testa o projeto e gera `VALIDACAO.md` na etapa 2A, entre `doctor` e `plan`. Se já concluiu o teste, pode dispensar a repetição. Para conferir os ajustes da máquina, use [`tuning.mjs validate`](#6-valide-os-ajustes). A opção `--live` e as revisões consultam a conta selecionada e consomem cota.

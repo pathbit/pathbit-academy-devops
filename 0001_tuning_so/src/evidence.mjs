@@ -102,6 +102,90 @@ export function assistedDecision(stream, choices) {
 function teamSummary(prefix) {
     return `${prefix}-cpu e ${prefix}-retorno com troca de mensagens, skill e MCP`;
 }
+// O CLI também pode entregar o texto final de cada turno automaticamente.
+// Confira o mesmo conteúdo nos dois históricos e a ordem em ambos os lados.
+function envelope(event, from) {
+    if (
+        event.type !== "user" ||
+        event.rowSource !== "recorded" ||
+        typeof event.message?.content !== "string"
+    )
+        return;
+    const match = event.message.content.match(
+        /<teammate-message\s+teammate_id="([^"]+)"[^>]*>([\s\S]*?)<\/teammate-message>/,
+    );
+    if (match?.[1] === from) return match[2].trim();
+}
+
+function automaticReplies(leader, peer, name, main, agent, sent) {
+    const sentText = sent.input.message;
+    if (typeof sentText !== "string" || !sentText.trim()) return false;
+    const pos = (tool) =>
+        leader.findIndex(
+            (e) =>
+                e.type === "assistant" &&
+                Array.isArray(e.message?.content) &&
+                e.message.content.some(
+                    (c) => c.type === "tool_use" && c.id === tool.id,
+                ),
+        );
+    const start = pos(agent),
+        cross = pos(sent);
+    const validate = pos(
+        main.findLast((t) => t.name === "mcp__tuning__validar"),
+    );
+    if (!(start >= 0 && start < cross && cross < validate)) return false;
+
+    const rows = peer.events;
+    const delivery = rows.findIndex(
+        (e) =>
+            e.agentId === peer.id &&
+            e.isSidechain === true &&
+            envelope(e, "team-lead") === sentText.trim(),
+    );
+    if (delivery < 0) return false;
+    function matched(begin, end, turns) {
+        const results = new Set();
+        for (const e of turns) {
+            if (
+                e.type !== "assistant" ||
+                e.agentId !== peer.id ||
+                e.isSidechain !== true ||
+                e.message?.stop_reason !== "end_turn" ||
+                !Array.isArray(e.message.content)
+            )
+                continue;
+            for (const c of e.message.content)
+                if (
+                    c.type === "text" &&
+                    typeof c.text === "string" &&
+                    c.text.trim()
+                )
+                    results.add(c.text);
+        }
+        for (const event of leader.slice(begin + 1, end)) {
+            const body = envelope(event, name);
+            if (!body || event.isSidechain !== false) continue;
+            let msg;
+            try {
+                msg = JSON.parse(body);
+            } catch {
+                continue;
+            }
+            if (
+                msg?.type === "idle_notification" &&
+                msg.from === name &&
+                msg.idleReason === "available" &&
+                results.has(msg.result)
+            )
+                return msg.result;
+        }
+    }
+    const review = matched(start, cross, rows.slice(0, delivery));
+    const confirmation = matched(cross, validate, rows.slice(delivery + 1));
+    return !!review && !!confirmation && review !== confirmation;
+}
+
 export function checkTeam(leader, peers, os, prefix = "os") {
     const main = calls(leader);
     check(
@@ -128,18 +212,30 @@ export function checkTeam(leader, peers, os, prefix = "os") {
                 t.input.subagent_type === role,
         );
         const peer = peers.find((p) => p.id.startsWith("a" + name + "-"));
+        const sent =
+            peer &&
+            main.filter(
+                (t) =>
+                    t.name === "SendMessage" &&
+                    [name, peer.id].includes(t.input?.to),
+            );
         check(
             agents.length === 1 &&
                 peer &&
-                main.some(
-                    (t) =>
-                        t.name === "SendMessage" &&
-                        [name, peer.id].includes(t.input?.to),
-                ) &&
-                calls(peer.events).filter(
+                sent.length > 0 &&
+                (calls(peer.events).filter(
                     (t) =>
                         t.name === "SendMessage" && t.input?.to === "team-lead",
-                ).length >= 2,
+                ).length >= 2 ||
+                    (sent.length === 1 &&
+                        automaticReplies(
+                            leader,
+                            peer,
+                            name,
+                            main,
+                            agents[0],
+                            sent[0],
+                        ))),
             "Faltam o parecer e a confirmação cruzada de " + name,
         );
     }
