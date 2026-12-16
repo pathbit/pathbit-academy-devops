@@ -16,7 +16,7 @@ Este guia usa **Node.js 24 ou superior, Git e Claude Code CLI** no Windows, Linu
 | 2 | `node src/tuning.mjs doctor` | Confere se o ambiente está pronto. |
 | 2A · Opcional | `node src/validate.mjs` | Testa a instalação antes do tuning e gera `VALIDACAO.md`. Para incluir o teste da API, use `node src/validate.mjs --live` no lugar do comando local. Consome cota. |
 | 3 | `node src/tuning.mjs plan --seconds 30` | Simula o tuning e mostra a proposta sem alterar o sistema. |
-| **4** | **`node src/tuning.mjs apply --seconds 30`** | **Executa o tuning** e registra o antes e o depois. |
+| **4** | **`node src/tuning.mjs apply --seconds 30`** | **Executa o tuning** com benchmark antes e depois e rollback automático se a perda se confirmar. |
 | 5 | `node src/tuning.mjs audit --seconds 30` | Mede a máquina após o tuning e gera um relatório independente. |
 | 6 | `node src/tuning.mjs validate` | Confere os ajustes do último `apply` e gera a comparação final em Markdown e HTML. |
 
@@ -157,11 +157,11 @@ Se a sessão cair durante a escrita, confira primeiro se o processo continua ati
 node src/tuning.mjs apply --seconds 30
 ```
 
-Ao concluir, o terminal e os dois relatórios mostram os próximos comandos na ordem de execução. Primeiro vem o `audit` com a mesma duração da medição. Depois vem o `validate` com o ID desta aplicação. Copie as linhas para executá-las ou siga as etapas 5 e 6.
+Ao concluir sem reversão, o terminal e os dois relatórios mostram os próximos comandos na ordem de execução. Primeiro vem o `audit` com a mesma duração da medição. Depois vem o `validate` com o ID desta aplicação. Copie as linhas para executá-las ou siga as etapas 5 e 6.
 
 **Preciso escrever `--deep`?** O `plan` e o `apply` do roteiro já avaliam os ajustes profundos. Para a mesma medição, `apply --seconds 30` e `apply --deep --seconds 30` oferecem os mesmos candidatos. O `--deep` define o escopo da análise. Ele não aumenta o tempo de raciocínio do modelo.
 
-**Quanto tempo devo medir?** Com `--seconds 30`, o programa observa a máquina por pelo menos 30 segundos antes e mais 30 segundos depois dos ajustes. A análise da IA e a aplicação levam tempo adicional. Se a compilação alterna entre CPU e I/O em ciclos de um minuto, use `--seconds 60` em `plan`, `apply` e `audit`. Mantenha a carga durante as duas janelas. Uma janela longa que inclui tempo ocioso pode esconder o gargalo.
+**Quanto tempo devo medir?** Com `--seconds 30`, o programa observa a máquina por pelo menos 30 segundos antes e mais 30 segundos depois dos ajustes. A análise da IA, os benchmarks e a aplicação levam tempo adicional. Uma perda confirmada antecipa a reversão e encerra o fluxo antes da segunda janela. Se a compilação alterna entre CPU e I/O em ciclos de um minuto, use `--seconds 60` em `plan`, `apply` e `audit`. Mantenha a carga durante as duas janelas. Uma janela longa que inclui tempo ocioso pode esconder o gargalo.
 
 Sem `--seconds`, o modo profundo usa dez segundos por janela. O `audit` sem duração faz duas leituras curtas. No Linux, informar apenas um alvo manual com `--swappiness` isola esse experimento. Para combiná-lo com outros ajustes, informe `--deep` e, se quiser incluir também o perfil de energia, `--performance`.
 
@@ -171,7 +171,34 @@ O executor mede a máquina, consulta o Claude Code e confere as condições de c
 | --- | --- |
 | Concluída | Guarde o ID da aplicação e prossiga para o `audit`. |
 | Concluída sem alterações | Confira a seção **Decisão**. Uma máquina ociosa ou sem ajuste elegível pode permanecer como está. Você ainda pode executar `audit` e `validate`. |
+| Perda confirmada · rollback automático | Pare na etapa 4. Consulte a conferência final na pasta do próprio `apply`. |
 | Falha | Pare e abra o relatório. Confira se o estado anterior foi restaurado ou se há algum ajuste pendente antes de executar outro `apply`. |
+
+#### Como funciona o benchmark automático?
+
+**O próprio `apply` cuida da medição e da reversão nos três sistemas.** Se houver ajustes selecionados, ele aquece a carga e mede a referência antes da primeira escrita. Confere de novo as condições de cada ajuste, grava o diário e aplica o plano. Em seguida, executa a mesma carga com os novos parâmetros. Um plano vazio dispensa o benchmark comparativo. O modelo não escolhe o limite de perda.
+
+| Medição | O que entra na decisão |
+| --- | --- |
+| CPU | Quantos MiB de entrada por segundo uma thread consegue comprimir com DEFLATE, descomprimir e conferir em blocos de 512 KiB. |
+| Memória | Quantos MiB por segundo o processo copia entre dois buffers de 8 MiB. A hierarquia de cache também influencia esse valor. |
+| Swap e paginação | A coleta do SO mostra o uso de swap e a atividade de paginação disponível. O teste não força falta de RAM nem usa a ocupação da swap como gatilho para reverter. |
+
+Cada série descarta o aquecimento e usa a mediana de sete rodadas por métrica. Quanto maior a vazão em MiB/s, melhor. Para cada coluna, a variação é `100 × (mediana da etapa / mediana inicial − 1)`. A decisão usa valores sem arredondamento.
+
+**Quando ele desfaz?** Se uma mediana cair pelo menos 5%, o executor repete a série inteira. Se a mesma métrica ficar novamente em 95% da referência ou abaixo, ele tenta desfazer todos os ajustes daquela aplicação em ordem inversa. Um ganho em memória não compensa uma perda confirmada em CPU. Se a queda não se repetir na mesma métrica, o resultado fica inconclusivo e o ajuste permanece. Mantenha a carga externa estável. Concorrência, temperatura e cache podem afetar até duas séries seguidas.
+
+Por exemplo, com 200 MiB/s antes do ajuste, 190 e 189 MiB/s nas duas séries acionam a reversão. Com 190 e 197 MiB/s, o executor mantém o ajuste. O limite de 5% é uma escolha do laboratório. Para avaliar o efeito no seu serviço, compare também a latência, a vazão ou a duração do mesmo trabalho.
+
+**Quer medir sem aplicar nada?** Execute `node src/tuning.mjs benchmark` na pasta do laboratório. Essa referência é independente, dispensa a IA e não substitui a medição do próximo `apply`. Para explicitar as proteções, `node src/tuning.mjs apply --seconds 30 --benchmark --auto-rollback` equivale ao comando da etapa 4. Escolha somente uma das formas. A duração do benchmark é adicional às janelas de observação de `--seconds`.
+
+| Código do `apply` | O que fazer |
+| --- | --- |
+| `0` | Siga para `audit` e `validate`. Confira se houve ajustes e se alguma queda ficou inconclusiva. |
+| `2` | Houve perda confirmada. O executor desfez a aplicação, conferiu os valores originais e concluiu a nova medição. Pare aqui e abra o relatório desse `apply`. |
+| `1` | Houve uma falha ou pendência. Se a referência falhar, não há escrita. Se a medição falhar após uma escrita, o executor tenta reverter. Confira o diário e o relatório antes de repetir. |
+
+Em `RELATORIO.html` e `RELATORIO.md`, leia **Benchmark de CPU e memória** e **Verificação automática do rollback**. As duas respostas são independentes. Mesmo com todos os parâmetros restaurados, a vazão pode continuar abaixo da referência. Se a medição final falhar, o programa ainda confere os parâmetros e retorna `1`. As sete amostras de cada série ficam em `.runs/ID/benchmark.json`. O caminho do relatório aparece no terminal.
 
 ### 5. Meça a máquina depois do tuning
 
@@ -192,6 +219,8 @@ node src/tuning.mjs validate
 ```
 
 O programa encontra o último `apply` desta sessão no mesmo clone, exibe o ID selecionado e compara cada valor atual com o alvo registrado. Você pode rodar `audit` entre as duas etapas. A validação preserva as configurações do sistema e dispensa a API.
+
+O `validate` recupera o benchmark do `apply` sem repetir a carga. A variação da sonda SHA-256 do `audit` é uma medição independente. Ela não dispara uma reversão.
 
 #### Abra o relatório final
 
@@ -248,7 +277,7 @@ node src/tuning.mjs rollback 20000101T120000Z-a1b2c3d4
 
 Se outro processo escolheu um terceiro valor, o executor o preserva. Com pendências, o comando retorna código `1`. Depois de verificar a causa, você pode repetir o `rollback` com o mesmo ID do `apply`. Mantenha a pasta `.runs` e use o mesmo clone e a mesma máquina, inclusive se entrar por uma nova sessão SSH.
 
-A conferência cobre os parâmetros do tuning. CPU, memória livre e vazão variam com a carga. **Não é preciso rodar `validate` após o rollback.** Esse comando compara o estado atual com os alvos do `apply` e pode indicar divergência justamente porque a reversão deu certo.
+Com uma referência válida, o rollback manual também repete o benchmark e mostra **Após rollback** no relatório da reversão. Um histórico antigo ou um `benchmark.json` inválido não impede restaurar e conferir os parâmetros pelo diário. CPU, memória livre e vazão variam com a carga. **Não é preciso rodar `validate` após o rollback.** Esse comando compara o estado atual com os alvos do `apply` e pode indicar divergência justamente porque a reversão deu certo.
 
 ## Referência e opções avançadas
 

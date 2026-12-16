@@ -1,4 +1,11 @@
 import {
+    benchmarkLines,
+    benchmarkRecord,
+    decision,
+    measureBenchmark,
+    readBenchmark,
+} from "./benchmark.mjs";
+import {
     comparison,
     comparisonLines,
     htmlReport,
@@ -48,10 +55,12 @@ const host = createHash("sha256")
     .update(hostname() + "|" + so + "|" + root)
     .digest("hex");
 const describe =
-    "node src/tuning.mjs setup|config|configure|env|init|doctor|plan|apply|audit|validate [ID]|rollback ID|teams|workflow|session [--deep | --basic] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance | --no-performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
+    "node src/tuning.mjs setup|config|configure|env|init|doctor|benchmark|plan|apply [--benchmark] [--auto-rollback]|audit|validate [ID]|rollback ID|teams|workflow|session [--deep | --basic] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance | --no-performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
 function parse() {
     const argspec = {};
     for (const k of [
+        "benchmark",
+        "auto-rollback",
         "go-access",
         "deep",
         "local",
@@ -91,6 +100,9 @@ function parse() {
     if (v.help) {
         console.log(describe);
         console.log(
+            "benchmark mede CPU e memória sem alterar parâmetros. Todo apply com ajustes já inclui --benchmark e --auto-rollback. Queda de pelo menos 5% na mesma métrica em duas séries aciona a reversão. Saída 2 indica perda confirmada com restauração conferida.",
+        );
+        console.log(
             "doctor --go-access consulta o uso no OpenCode Go sem chamar um modelo.",
         );
         console.log(
@@ -112,6 +124,7 @@ function parse() {
             "env",
             "init",
             "doctor",
+            "benchmark",
             "audit",
             "plan",
             "apply",
@@ -133,6 +146,10 @@ function parse() {
     check(
         !v["go-access"] || (mode === "doctor" && Object.keys(v).length === 1),
         "Use doctor --go-access sem outras opções.",
+    );
+    check(
+        !(v.benchmark || v["auto-rollback"]) || mode === "apply",
+        "--benchmark e --auto-rollback exigem apply.",
     );
     if (mode === "setup" || mode === "env")
         check(
@@ -383,6 +400,8 @@ function report(o, id, info) {
             "Sessão remota · apply e rollback permitidos · sem reinício.",
             "",
         );
+    if (info.benchmark) out.push(...benchmarkLines(info.benchmark));
+    if (info.benchmarkNote) out.push(info.benchmarkNote, "");
     if (info.comparison) out.push(...comparisonLines(info.comparison));
     if (info.rollback) {
         const { items, summary } = info.rollback;
@@ -524,13 +543,13 @@ function report(o, id, info) {
             "",
             ...info.next.commands.map((command) => "    " + command),
         );
-    if (o.mode === "rollback") {
+    if (o.mode === "rollback" || info.rollback) {
         if (info.rollback && !info.rollback.ok)
             out.push(
                 "",
                 "Confira as pendências antes de repetir a reversão da mesma aplicação.",
                 "",
-                "    " + rollbackCommand(o.run),
+                "    " + rollbackCommand(o.run || id),
             );
         return out.join("\n") + "\n";
     }
@@ -623,7 +642,7 @@ async function main() {
     };
     // Se o terminal cair, tente restaurar a aplicação. Deixe um rollback já iniciado terminar.
     const hangup = () => {
-        if (o.mode === "apply") interrupt();
+        if (o.mode !== "rollback") interrupt();
     };
     if (remote) {
         // Uma saída SSH fechada não deve interromper a recuperação ou deixar a trava órfã.
@@ -671,6 +690,23 @@ async function main() {
         plan: {},
         state: "Incompleta",
     };
+    function saveBenchmark() {
+        save(
+            "benchmark",
+            benchmarkRecord(
+                o.run || id,
+                host,
+                history?.before || info.before,
+                info.benchmark,
+            ),
+        );
+    }
+    async function measurePhase(phase) {
+        const values = await measureBenchmark(guard);
+        info.benchmark ??= {};
+        info.benchmark[phase] = values;
+        saveBenchmark();
+    }
     async function revert(entries, planned) {
         const restored = new Set();
         await restore(entries, {
@@ -680,6 +716,16 @@ async function main() {
                 restored.add(key);
             },
         });
+        // A verificação dos parâmetros precisa sobreviver a uma sonda indisponível.
+        if (info.benchmark?.before && Object.keys(entries).length) {
+            try {
+                await measurePhase("restored");
+            } catch {
+                info.benchmarkNote =
+                    "Não foi possível concluir ou salvar o benchmark após rollback. Desempenho final sem confirmação.";
+                info.benchmarkFailed = true;
+            }
+        }
         try {
             info.after = await sample(o.mode === "rollback" ? o.seconds : 0);
         } catch {
@@ -693,7 +739,7 @@ async function main() {
         ok = false;
     try {
         try {
-            if (["apply", "rollback"].includes(o.mode)) {
+            if (["apply", "rollback", "benchmark"].includes(o.mode)) {
                 check(
                     !existsSync(lock),
                     "Escrita bloqueada. Confira escrita.lock.",
@@ -704,14 +750,16 @@ async function main() {
                 if (o.mode === "apply") {
                     // Registre a tentativa antes de medir. Uma falha não pode levar à validação silenciosa de um apply antigo.
                     write(reference, { run: id });
-                    process.on("SIGINT", interrupt);
-                    process.on("SIGTERM", interrupt);
                 }
+                process.on("SIGINT", hangup);
+                process.on("SIGTERM", hangup);
             }
             const b = (info.before = await sample(o.seconds));
             save("antes", b);
             if (locked) guard();
-            if (o.mode === "session") {
+            if (o.mode === "benchmark") {
+                await measurePhase("before");
+            } else if (o.mode === "session") {
                 check(
                     process.stdin.isTTY && !b.isolado,
                     "Use um terminal interativo no host.",
@@ -752,6 +800,21 @@ async function main() {
             } else if (o.run) {
                 history = load(o.run, automatic ? terminal : undefined);
                 rows = history.rows;
+                if (Object.keys(rows).length) {
+                    try {
+                        info.benchmark = readBenchmark(
+                            readHistory(join(runs, o.run, "benchmark.json")),
+                            o.run,
+                            host,
+                            history.before,
+                        );
+                        if (o.mode === "rollback")
+                            delete info.benchmark.restored;
+                    } catch {
+                        info.benchmarkNote =
+                            "Benchmark original ausente ou inválido. A conferência dos parâmetros usa o diário.";
+                    }
+                }
                 if (o.mode === "validate") info.total = history.planned.length;
                 for (const [k, v] of Object.entries(rows))
                     info.plan[k] = o.mode === "rollback" ? v.antes : v.alvo;
@@ -775,7 +838,23 @@ async function main() {
                     ...result,
                 };
                 save("plano", info.review);
-                if (o.mode === "apply") rows = await apply(b, info.plan, o, io);
+                if (o.mode === "apply") {
+                    if (Object.keys(info.plan).length)
+                        await measurePhase("before");
+                    else
+                        info.benchmarkNote =
+                            "Sem ajustes elegíveis. Benchmark comparativo dispensado.";
+                    rows = await apply(b, info.plan, o, io);
+                    if (Object.keys(rows).length) {
+                        await measurePhase("after");
+                        if (decision(info.benchmark).retry)
+                            await measurePhase("repeat");
+                        if (decision(info.benchmark).confirmed.length) {
+                            info.regression = true;
+                            throw Error("Perda de desempenho confirmada");
+                        }
+                    }
+                }
             }
             if (!info.rollback) info.after = await sample(o.seconds);
             const after = info.after;
@@ -789,7 +868,8 @@ async function main() {
                 info.validation = validateTargets(rows, info.total, after);
                 if (!info.validation.ok) process.exitCode = 1;
             } else if (info.rollback) {
-                if (!info.rollback.ok) process.exitCode = 1;
+                if (!info.rollback.ok || info.benchmarkFailed)
+                    process.exitCode = 1;
             } else
                 for (const [k, item] of Object.entries(rows)) {
                     context(after, k, item);
@@ -834,6 +914,7 @@ async function main() {
                 );
             info.state =
                 {
+                    benchmark: "Benchmark de referência concluído, sem ajustes",
                     workflow: "Workflow concluído, sem escrita no SO",
                     teams: "Revisão interativa, sem escrita no SO",
                     plan: "Simulação sem escrita no SO",
@@ -853,7 +934,9 @@ async function main() {
         } catch (err) {
             delete info.next;
             delete info.comparison;
-            info.state = "Falha · " + err.message;
+            info.state = info.regression
+                ? "Perda confirmada · rollback automático"
+                : "Falha · " + err.message;
             if (o.mode === "apply" && locked && saved) {
                 try {
                     recovering = true;
@@ -872,9 +955,15 @@ async function main() {
                 info.after = {};
             }
             write(log, report(o, id, info));
-            process.exitCode = 1;
+            process.exitCode =
+                info.regression && info.rollback?.ok && !info.benchmarkFailed
+                    ? 2
+                    : 1;
         }
         console.log(info.state);
+        if (info.benchmark)
+            console.log(benchmarkLines(info.benchmark).join("\n"));
+        if (info.benchmarkNote) console.log(info.benchmarkNote);
         if (info.comparison) console.log(info.comparison.summary);
         console.log("Markdown · " + log);
         // Uma falha no formato adicional não deve desfazer uma aplicação já confirmada.
@@ -909,6 +998,8 @@ async function main() {
                     `${name} · ${status} · original ${original ?? "—"} · atual ${value ?? "—"}`,
                 );
         }
+        if (info.rollback && !info.rollback.ok)
+            console.log(rollbackCommand(o.run || id));
         const eligible = () =>
             canRestart({
                 ok,
@@ -948,8 +1039,8 @@ async function main() {
         }
     } finally {
         process.off("SIGHUP", hangup);
-        process.off("SIGINT", interrupt);
-        process.off("SIGTERM", interrupt);
+        process.off("SIGINT", hangup);
+        process.off("SIGTERM", hangup);
         if (owns()) unlinkSync(lock);
     }
 }

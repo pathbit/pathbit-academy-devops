@@ -1115,6 +1115,22 @@ function simulatedHost(t, state = win, env = {}) {
     const write = (p, s) => writeFileSync(join(cwd, p), s);
     write("mock.json", JSON.stringify(state));
     write(
+        "src/probe.mjs",
+        `
+import { existsSync,readFileSync,writeFileSync } from "node:fs";
+export async function probe(guard){
+ guard();
+ const path="series.json";
+ const queue=existsSync(path)?JSON.parse(readFileSync(path)):[[100,100]];
+ const pair=queue.length ? queue.shift() : [100,100];
+ writeFileSync(path,JSON.stringify(queue));
+ if (!pair) return {cpu:[],ram:[]};
+ const [cpu,ram,drift]=pair;
+ if(drift)writeFileSync("mock.json",JSON.stringify({...JSON.parse(readFileSync("mock.json")),...drift}));
+ return {cpu:Array(7).fill(cpu),ram:Array(7).fill(ram)};
+}`,
+    );
+    write(
         "src/system.mjs",
         `
 import {readFileSync,writeFileSync,existsSync} from "node:fs";
@@ -1659,6 +1675,8 @@ test("Guias mostram init, doctor, plan, apply, audit e validate na mesma ordem",
             f,
         );
         assert.match(guide, /por SSH/);
+        assert.match(guide, /node src\/tuning\.mjs benchmark/);
+        assert.match(guide, /rollback automático/);
         if (f === "../README.md") continue;
         assert.match(guide, /Como executar por SSH ou VS Code Remote SSH/);
         assert.doesNotMatch(
@@ -2926,4 +2944,209 @@ test("nome-privado", () => {throw Error("detalhe-privado")});
         assert.match(output, /node --test tests\/tuning\.test\.mjs/);
         assert.doesNotMatch(output, /nome-privado|detalhe-privado|Teste 1\/2/);
     }
+});
+
+import { decision as assessBenchmark } from "../src/benchmark.mjs";
+test("Benchmark · a mediana descarta extremos e a confirmação exige a mesma métrica", () => {
+    const before = { cpu: Array(7).fill(100), ram: Array(7).fill(100) };
+    const after = { ...before, cpu: [100, 1, 95, 96, 95, 94, 99] };
+    assert.ok(assessBenchmark({ before, after }).retry);
+    assert.deepEqual(
+        assessBenchmark({ before, after, repeat: after }).confirmed,
+        ["cpu"],
+    );
+    assert.deepEqual(
+        assessBenchmark({
+            before,
+            after,
+            repeat: { ...before, ram: after.cpu },
+        }).confirmed,
+        [],
+    );
+    assert.equal(
+        assessBenchmark({
+            before,
+            after: { ...before, cpu: [1, 1, 1, 96, 97, 98, 99] },
+        }).retry,
+        false,
+    );
+});
+
+for (const [state, key, extra] of [
+    [linux, "mapas", ["--maps", "131072"]],
+    [mac, "maxfiles", []],
+    [win, "energia", []],
+]) {
+    test(
+        "Benchmark · regressão de RAM reverte e confere via SSH · " + state.so,
+        (t) => {
+            const m = simulatedHost(t, state, { SSH_CONNECTION: "terminal" });
+            m.write(
+                "series.json",
+                JSON.stringify([
+                    [100, 100],
+                    [130, 95],
+                    [132, 94],
+                    [99, 101],
+                ]),
+            );
+            const r = m.cli(
+                "apply",
+                "--benchmark",
+                "--auto-rollback",
+                "--local",
+                "--only",
+                key,
+                "--seconds",
+                "0",
+                ...extra,
+            );
+            assert.equal(r.status, 2, r.stdout + r.stderr);
+            assert.equal(JSON.parse(m.read("mock.json"))[key], state[key]);
+            const folder = ".runs/" + runId(r) + "/";
+            for (const text of [
+                r.stdout,
+                m.read(folder + "RELATORIO.md"),
+                m.read(folder + "RELATORIO.html"),
+            ]) {
+                assert.match(text, /Perda confirmada em RAM/);
+                assert.match(text, /rollback automático/);
+                assert.match(text, /Após rollback/);
+                assert.match(
+                    text,
+                    /Restaurados 1 · já no valor original 0 · pendentes 0/,
+                );
+                assert.doesNotMatch(
+                    text,
+                    /Próximos passos|node src\/tuning.mjs audit/,
+                );
+            }
+            assert.equal(
+                JSON.parse(m.read(folder + "benchmark.json")).data.restored
+                    .cpu[0],
+                99,
+            );
+            for (const f of ["unexpected", ".runs/escrita.lock"])
+                assert.equal(existsSync(join(m.cwd, f)), false);
+        },
+    );
+}
+test("Benchmark · queda isolada mantém ajuste, validate lê histórico e rollback mede de novo", (t) => {
+    const m = simulatedHost(t);
+    m.write(
+        "series.json",
+        JSON.stringify([
+            [100, 100],
+            [94, 101],
+            [97, 93],
+            [80, 100],
+        ]),
+    );
+    const r = m.apply();
+    assert.equal(r.status, 0, r.stdout);
+    assert.match(r.stdout, /inconclusivo/);
+    assert.equal(m.state(), fast);
+    const v = m.cli("validate", runId(r));
+    assert.equal(v.status, 0, v.stdout);
+    assert.match(v.stdout, /inconclusivo/);
+    const undo = m.cli("rollback", runId(r));
+    assert.equal(undo.status, 0, undo.stdout);
+    assert.match(undo.stdout, /Após rollback, queda de pelo menos 5%.*CPU/);
+    assert.match(undo.stdout, /Restaurados 1/);
+    assert.equal(m.state(), win.energia);
+});
+test("Benchmark · preserva alteração de terceiros e registra pendência", (t) => {
+    const m = simulatedHost(t);
+    m.write(
+        "series.json",
+        JSON.stringify([
+            [100, 100],
+            [90, 100],
+            [90, 100, { energia: saver }],
+            [97, 99],
+        ]),
+    );
+    const r = m.apply();
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stdout, /pendentes 1/);
+    assert.match(r.stdout, new RegExp("rollback " + runId(r)));
+    assert.equal(m.state(), saver);
+});
+test("Benchmark · falha de medição antes, depois, na confirmação ou após restaurar", (t) => {
+    for (const seq of [
+        [null],
+        [[100, 100], null],
+        [[100, 100], [80, 100], null],
+        [[100, 100], [80, 100], [80, 100], null],
+    ]) {
+        const m = simulatedHost(t);
+        m.write("series.json", JSON.stringify(seq));
+        const r = m.apply();
+        assert.equal(r.status, 1, r.stdout);
+        assert.equal(m.state(), win.energia);
+        if (seq.length === 1)
+            assert.equal(
+                existsSync(join(m.cwd, ".runs", runId(r), "rollback.json")),
+                false,
+            );
+        else assert.match(r.stdout, /Restaurados 1/);
+        if (seq.length === 4)
+            assert.match(r.stdout, /Desempenho final sem confirmação/);
+    }
+});
+test("Benchmark · histórico adulterado não impede rollback e não fornece a referência", (t) => {
+    const m = simulatedHost(t);
+    const r = m.apply();
+    const f = ".runs/" + runId(r) + "/benchmark.json";
+    const record = JSON.parse(m.read(f));
+    record.data.before.cpu.fill(500);
+    m.write(f, JSON.stringify(record));
+    for (const mode of ["validate", "rollback"]) {
+        const p = m.cli(mode, runId(r));
+        assert.equal(p.status, 0, p.stdout);
+        assert.match(p.stdout, /Benchmark original ausente ou inválido/);
+        assert.doesNotMatch(p.stdout, /500,0/);
+    }
+    assert.equal(m.state(), win.energia);
+});
+test("Benchmark · execução independente não escreve parâmetros nem seleciona um apply", (t) => {
+    const m = simulatedHost(t);
+    const r = m.cli("benchmark");
+    assert.equal(r.status, 0, r.stdout);
+    assert.match(r.stdout, /Referência/);
+    assert.equal(m.state(), win.energia);
+    assert.equal(m.cli("validate").status, 1);
+    assert.equal(m.cli("audit", "--benchmark").status, 1);
+    assert.equal(m.cli("benchmark", "--auto-rollback").status, 1);
+});
+test("Benchmark · plano vazio dispensa a carga e mantém o estado", (t) => {
+    const m = simulatedHost(t, { ...win, energia: fast });
+    m.write("series.json", "[null]");
+    const r = m.apply();
+    assert.equal(r.status, 0, r.stdout);
+    assert.match(r.stdout, /Benchmark comparativo dispensado/);
+    assert.equal(m.read("series.json"), "[null]");
+    assert.equal(m.state(), fast);
+});
+test("Benchmark · queda de CPU reverte o plano inteiro e confere as duas chaves", (t) => {
+    const m = simulatedHost(t, mac);
+    m.write(
+        "series.json",
+        JSON.stringify([
+            [100, 100],
+            [90, 120],
+            [90, 130],
+            [100, 100],
+        ]),
+    );
+    const r = m.cli("apply", "--seconds", "0", "--local");
+    assert.equal(r.status, 2, r.stdout);
+    assert.deepEqual(JSON.parse(m.read("mock.json")), mac);
+    assert.match(
+        r.stdout,
+        /Restaurados 2 · já no valor original 0 · pendentes 0/,
+    );
+    const html = m.read(".runs/" + runId(r) + "/RELATORIO.html");
+    assert.match(html, /class="down">-10%/);
+    assert.match(html, /class="up">\+30%/);
 });
