@@ -21,7 +21,6 @@ import { hostname } from "node:os";
 import { createInterface } from "node:readline/promises";
 import {
     so,
-    admin,
     change,
     check,
     sample,
@@ -52,6 +51,7 @@ const describe =
 function parse() {
     const argspec = {};
     for (const k of [
+        "go-access",
         "deep",
         "local",
         "quiet",
@@ -90,6 +90,9 @@ function parse() {
     if (v.help) {
         console.log(describe);
         console.log(
+            "doctor --go-access consulta o uso no OpenCode Go sem chamar um modelo.",
+        );
+        console.log(
             "init → doctor → teste opcional (node src/validate.mjs) → plan → apply → audit → validate. plan simula e apply refaz as medições antes de gravar. Ambos usam análise profunda e alto desempenho por padrão. --basic limita a análise. --no-performance preserva o perfil e o teto de CPU.",
         );
         console.log(
@@ -122,6 +125,10 @@ function parse() {
                   (p.length === 2 && tag.test(run))
             : p.length <= 1,
         "Confira o ID de execução.",
+    );
+    check(
+        !v["go-access"] || (mode === "doctor" && Object.keys(v).length === 1),
+        "Use doctor --go-access sem outras opções.",
     );
     if (mode === "setup" || mode === "env")
         check(
@@ -591,8 +598,8 @@ async function main() {
             save("antes", b);
             if (o.mode === "session") {
                 check(
-                    process.stdin.isTTY && !admin() && !b.isolado,
-                    "Use terminal interativo comum no host.",
+                    process.stdin.isTTY && !b.isolado,
+                    "Use um terminal interativo no host.",
                 );
                 if (o.nofile)
                     check(

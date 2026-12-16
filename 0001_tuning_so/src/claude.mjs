@@ -16,7 +16,7 @@ import {
 import { join, basename } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
-import { check, admin } from "./system.mjs";
+import { check } from "./system.mjs";
 import { decision } from "./policy.mjs";
 
 import {
@@ -109,6 +109,7 @@ export function config(provider = "claude", model, mapping) {
                 "1";
         }
     }
+    settings.permissions.defaultMode = "bypassPermissions";
     settings.disableWorkflows = false;
     settings.env.CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS = "2";
     settings.permissions.allow = [
@@ -310,6 +311,14 @@ export function configure(o) {
             mode: 0o600,
         });
     else if (!isDeepStrictEqual(existing, settings)) {
+        // Reconheça o preset anterior apenas se todos os outros campos coincidirem.
+        const matches = (candidate) => {
+            if (isDeepStrictEqual(existing, candidate)) return true;
+            if (existing?.permissions?.defaultMode !== "dontAsk") return false;
+            const old = structuredClone(candidate);
+            old.permissions.defaultMode = "dontAsk";
+            return isDeepStrictEqual(existing, old);
+        };
         const known =
             ["claude", "go"].some((p) =>
                 models.some((m) => {
@@ -319,13 +328,12 @@ export function configure(o) {
                     const prior = structuredClone(legacy);
                     delete legacy.env.ANTHROPIC_DEFAULT_FABLE_MODEL;
                     return [config(p, m), prior, legacy, previous(p, m)].some(
-                        (x) => isDeepStrictEqual(existing, x),
+                        matches,
                     );
                 }),
             ) ||
             (savedList &&
-                isDeepStrictEqual(
-                    existing,
+                matches(
                     config(saved, existing.env.ANTHROPIC_MODEL, savedList),
                 ));
         check(
@@ -429,10 +437,6 @@ export function request(s, choices, cfg, o, folder, source) {
           : team
             ? teamTools.join(",")
             : "Agent";
-    const mode =
-        solo && source.TUNING_PERMISSION_MODE !== "dontAsk"
-            ? "bypassPermissions"
-            : "dontAsk";
     const args = [
         "--setting-sources",
         team || flow ? "project" : "",
@@ -441,7 +445,7 @@ export function request(s, choices, cfg, o, folder, source) {
         "--tools",
         tools,
         "--permission-mode",
-        mode,
+        "bypassPermissions",
         "--strict-mcp-config",
     ];
     if (provider !== "claude" && model) args.push("--model", model);
@@ -495,7 +499,7 @@ export function request(s, choices, cfg, o, folder, source) {
     const goal = solo
         ? "Analise diretamente os dados abaixo sem ferramentas ou delegação. " +
           payload
-        : "Use a ferramenta mcp__tuning__diagnostico. Aguarde o diagnóstico. Se houver candidatos, use Agent com subagent_type tuning-rollback em primeiro plano, aguarde o resultado e consulte tuning-performance se houver disputa entre recursos. Confira a decisão com mcp__tuning__validar. A meta termina assim que entregar o JSON final com aplicar e motivo. Após validar uma vez, encerre.";
+        : "Use a ferramenta mcp__tuning__diagnostico. Aguarde o diagnóstico. Se houver candidatos, use Agent com subagent_type tuning-rollback em primeiro plano, aguarde o resultado e consulte tuning-performance se houver disputa entre recursos. Confira a decisão com mcp__tuning__validar. Depois de uma validação bem-sucedida, copie exatamente o JSON retornado por mcp__tuning__validar, sem cercas de código, comentários ou chaves extras. Encerre sem outras chamadas.";
     const input =
         '/goal Entregue uma única decisão válida de tuning em JSON. Use somente NOMES de candidatos em aplicar. Para energia elegível, o formato é {"aplicar":["energia"],"motivo":"cpu"}. Nunca inclua o valor do perfil. ' +
         goal +
@@ -503,8 +507,84 @@ export function request(s, choices, cfg, o, folder, source) {
         (solo ? skills(s.so).split("## Automação").at(-1) : skills(s.so));
     return { env, args, input };
 }
+// Não repasse mensagens, prompts ou credenciais vindas do CLI e do provedor.
+export function failureReason(result) {
+    if (result.error?.code === "ETIMEDOUT")
+        return "Tempo limite de 240 segundos.";
+    if (result.error?.code === "ENOBUFS")
+        return "Saída maior que o limite do cliente.";
+    let last, failure;
+    for (const line of (result.stdout || "").split("\n")) {
+        try {
+            const e = JSON.parse(line);
+            if (e?.type === "result") last = e;
+            if (e?.type === "error" || (e?.type === "assistant" && e.error))
+                failure = e;
+        } catch {
+            // O CLI pode emitir avisos antes dos eventos JSON.
+        }
+    }
+    const message = [
+        result.stderr,
+        last?.result,
+        JSON.stringify([
+            last?.error,
+            last?.errors,
+            failure?.error,
+            failure?.message,
+        ]),
+    ].join(" ");
+    if (
+        /\b401\b|authentication_error|unauthorized|invalid[ _-](api[ _-]key|token)|not logged in/i.test(
+            message,
+        )
+    )
+        return (
+            "Autenticação recusada" +
+            (/\b401\b/.test(message) ? " (HTTP 401)" : "") +
+            ". Confira a validade da credencial e a conta do provedor."
+        );
+    if (
+        /\b402\b|billing_error|insufficient[_ ](credits|balance)/i.test(message)
+    )
+        return "Cobrança recusada. Confira saldo, assinatura e limites da conta.";
+    if (/\b403\b|permission_error|forbidden/i.test(message))
+        return (
+            "Acesso recusado" +
+            (/\b403\b/.test(message) ? " (HTTP 403)" : "") +
+            ". Confira o plano, a região e o acesso aos modelos principal e de subagentes."
+        );
+    if (/\b429\b|rate_limit_error/i.test(message))
+        return "Limite de uso atingido. Confira a cota do provedor.";
+    if (
+        /\b404\b|not_found_error|model[_ ]not[_ ]found|unknown model|unsupported model/i.test(
+            message,
+        )
+    )
+        return "Modelo ou rota indisponível. Confira a URL base e os IDs dos modelos.";
+    if (/\b50[02349]\b|overloaded_error/i.test(message))
+        return "Serviço externo indisponível. Repita o teste mais tarde.";
+    if (
+        /ECONNREFUSED|ENOTFOUND|ECONNRESET|connection error|certificate/i.test(
+            message,
+        )
+    )
+        return "Falha de conexão. Confira rede, DNS e certificados.";
+    if (last?.subtype === "error_max_turns")
+        return "Limite de turnos atingido. Confira o modelo no doctor e repita o teste.";
+    if (last?.permission_denials?.length)
+        return "O cliente recusou uma ferramenta.";
+    if (/bypassPermissions|dangerously-skip-permissions/i.test(message))
+        return "Modo de permissões recusado pelo cliente. Confira a política da instalação.";
+    const status = Number.isInteger(result.status)
+        ? "Código de saída " + result.status + ". "
+        : "";
+    return (
+        status +
+        "Causa não identificada. Confira a versão do CLI e o modelo no doctor."
+    );
+}
 export function ask(s, choices, cfg, o, folder) {
-    check(!admin(), "Execute o Claude Code como usuário comum.");
     const { args, env, input } = request(s, choices, cfg, o, folder);
     const team = o.mode === "teams";
     if (team)
@@ -524,10 +604,18 @@ export function ask(s, choices, cfg, o, folder) {
     });
     if (r.error?.code === "ENOENT")
         throw new Error("Instale o executável nativo claude no PATH.");
-    check(
-        r.status === 0,
-        "Falha no Claude Code. Confira login, chave, cota, versão e permissões. Nenhum ajuste autorizado.",
-    );
+    function cliFailure() {
+        const reason = failureReason(r);
+        throw Error(
+            "Falha no Claude Code. " +
+                reason +
+                (cfg.provider === "go" && /Autenticação recusada/.test(reason)
+                    ? " No OpenCode, use config --token com a chave do workspace sem Bearer."
+                    : "") +
+                " Nenhum ajuste aplicado.",
+        );
+    }
+    if (r.status !== 0 || r.error) cliFailure();
     if (team)
         return {
             plano: {},
@@ -536,9 +624,15 @@ export function ask(s, choices, cfg, o, folder) {
                     ? teamEvidence(basename(folder), s.so)
                     : "revisao_interativa_sem_verificacao",
         };
+    let stream;
+    try {
+        stream = o.solo ? [JSON.parse(r.stdout)] : parseEvents(r.stdout);
+    } catch {
+        throw Error("Evento inválido no CLI. Nenhum ajuste aplicado.");
+    }
+    if (stream.some((e) => e?.type === "result" && e.is_error)) cliFailure();
     if (o.mode === "workflow") return workflowResult(r.stdout);
     try {
-        const stream = o.solo ? [JSON.parse(r.stdout)] : parseEvents(r.stdout);
         const data = stream.at(-1);
         check(
             !data.is_error &&
@@ -558,10 +652,20 @@ export function ask(s, choices, cfg, o, folder) {
                 /^[a-zA-Z0-9_.-]{1,90}$/.test(x),
             ),
         };
-    } catch {
-        throw new Error(
-            "Decisão ausente ou inválida. Nenhuma alteração autorizada.",
-        );
+    } catch (error) {
+        const known = [
+            "Faltou diagnóstico, revisão ou validação pelo MCP.",
+            "Decisão diferente da validada.",
+            "Resultado incompleto.",
+            "Formato inválido",
+            "Ação não permitida",
+            "Motivo incompatível",
+            "Evento inválido no CLI.",
+        ];
+        const reason = known.includes(error.message)
+            ? error.message
+            : "Decisão ausente ou inválida.";
+        throw new Error(reason + " · Nenhuma alteração autorizada.");
     }
 }
 

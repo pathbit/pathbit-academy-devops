@@ -10,9 +10,10 @@ import {
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { parseArgs, isDeepStrictEqual } from "node:util";
-import { admin, check, so } from "./system.mjs";
+import { check, so } from "./system.mjs";
 import { ask, configure } from "./claude.mjs";
 
+import { apiCredentials, goURL, providerSource } from "./provider.mjs";
 import { teamEvidence } from "./evidence.mjs";
 const root = join(import.meta.dirname, "..");
 function exec(bin, args, opts = {}) {
@@ -78,7 +79,7 @@ function main() {
             !lstatSync(file).isSymbolicLink() && realpathSync(file) === file,
             "Settings redirecionado.",
         );
-        const cfg = configure({ mode: "validate" });
+        const cfg = configure({ mode: v.live ? "doctor" : "validate" });
         check(
             isDeepStrictEqual(
                 JSON.parse(readFileSync(file, "utf8")),
@@ -108,7 +109,27 @@ function main() {
             );
             return;
         }
-        check(!admin(), "Execute como usuário comum.");
+        if (cfg.provider !== "claude") {
+            const source = providerSource();
+            const { base, opencode, bearer } = apiCredentials(source);
+            const route = !opencode
+                ? "API externa"
+                : base === goURL
+                  ? "OpenCode Go"
+                  : "OpenCode Console (fora do Go)";
+            record(
+                route +
+                    " · " +
+                    (bearer ? "ANTHROPIC_AUTH_TOKEN" : "ANTHROPIC_API_KEY") +
+                    " · " +
+                    (source === process.env
+                        ? "terminal"
+                        : ".claude/provider.local.env") +
+                    " · subagentes " +
+                    cfg.settings.env.CLAUDE_CODE_SUBAGENT_MODEL,
+            );
+        }
+        record("Teste 1/2 · decisão com MCP e subagente");
         const s = {
             so: "linux",
             cpu_pct: 85,
@@ -123,6 +144,7 @@ function main() {
         record(
             "MCP · diagnóstico, subagente tuning-rollback e decisão conferidos",
         );
+        record("Teste 2/2 · workflow com dois revisores");
         const flow = ask(s, choices, cfg, { mode: "workflow" }, folder);
         record(
             "Workflow · " +

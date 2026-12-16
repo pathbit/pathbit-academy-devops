@@ -256,9 +256,9 @@ O texto `energia` identifica uma opção conhecida. O executor recupera o valor 
 
 ### O que acontece com o bypass de permissões?
 
-Os arquivos de [configuração local do Claude Code](https://code.claude.com/docs/en/settings) permitem separar um projeto do restante do ambiente. O perfil `.claude/settings.local.json` usa `dontAsk` como padrão e nega as ferramentas de arquivo, shell e interação listadas no arquivo. A execução automatizada passa `--permission-mode bypassPermissions` **somente na chamada que remove as ferramentas**.
+A [configuração do Claude Code](https://code.claude.com/docs/en/settings) fica em `.claude/settings.local.json` dentro da pasta do artigo. Tanto o perfil da assinatura quanto o da API usam `bypassPermissions`. O lançador passa `--permission-mode bypassPermissions` ao executar `plan`, `apply`, `teams`, `workflow` e o teste `--live`. Após atualizar um clone, rode `init` para migrar um preset antigo que permaneceu intacto. O comando preserva personalizações e avisa quando há conflito.
 
-O modo padrão usa `dontAsk`, restringe as ferramentas do agente e fornece um servidor MCP local por `--strict-mcp-config`. O modo `--solo` retira as ferramentas e permite o bypass somente nessa chamada sem MCP. Para desabilitar também esse bypass, defina `TUNING_PERMISSION_MODE=dontAsk`. O [contrato do projeto](../CLAUDE.md) controla o formato da decisão. O código local valida os identificadores independentemente do modelo.
+O lançador define as ferramentas com `--tools` e usa `--strict-mcp-config`. Em uma análise assistida, o modelo recebe os dados agregados e pode pedir uma revisão. O MCP expõe somente o diagnóstico e a validação do plano. O modo `--solo` retira as ferramentas. A etapa de escrita é responsabilidade do Node.js, que confere a decisão, relê a máquina e registra a reversão. O [contrato](../CLAUDE.md) define o formato aceito. Ao executar `claude` diretamente, você perde os limites específicos do lançador. Use os comandos do roteiro.
 
 O código envia o contrato, o prompt, dados agregados e as opções. Não coleta nomes de documentos, conteúdo de pastas pessoais, linha de comando dos processos ou inventário de usuários. O cliente e o provedor podem acrescentar metadados à requisição. Revise as regras de privacidade do ambiente antes de transmitir telemetria. Se a operação precisa ficar inteiramente local, use `audit`.
 
@@ -298,7 +298,7 @@ Ficam fora da automação a limpeza de disco, a exclusão de documentos, o encer
 | --- | --- | --- |
 | 1 | `node src/tuning.mjs init` | Prepara o perfil do Claude Code. |
 | 2 | `node src/tuning.mjs doctor` | Confere se o ambiente está pronto. |
-| 2A · Opcional | `node src/validate.mjs` | Testa a instalação antes do tuning e gera `VALIDACAO.md`. Recomendado no primeiro uso e após atualizar o projeto. |
+| 2A · Opcional | `node src/validate.mjs` | Testa a instalação antes do tuning e gera `VALIDACAO.md`. Para incluir o teste da API, use `node src/validate.mjs --live` no lugar do comando local. Consome cota. |
 | 3 | `node src/tuning.mjs plan --seconds 30` | Simula o tuning e mostra a proposta sem alterar o sistema. |
 | **4** | **`node src/tuning.mjs apply --seconds 30`** | **Executa o tuning** e registra o antes e o depois. |
 | 5 | `node src/tuning.mjs audit --seconds 30` | Mede a máquina após o tuning e gera um relatório independente. |
@@ -322,7 +322,7 @@ claude --version
 
 #### Clone o projeto e crie os arquivos locais
 
-**Escolha o bloco do seu sistema.** Execute os comandos em um terminal de usuário comum. Eles criam o clone e os arquivos locais que faltarem. Essa etapa dispensa chave de API e preserva as configurações do sistema operacional.
+**Escolha o bloco do seu sistema.** Execute os comandos no terminal da máquina que deseja medir. Eles criam o clone e os arquivos locais que faltarem. Essa etapa dispensa chave de API e preserva as configurações do sistema operacional.
 
 Se já clonou o projeto ou extraiu o ZIP em `~/devops/os-tuning`, comece pelo comando que entra em `0001_tuning_so`. Se usou outra pasta, ajuste o caminho. Antes de continuar, confira se ela contém `src/tuning.mjs`.
 
@@ -383,7 +383,10 @@ node src/tuning.mjs init
 node src/tuning.mjs doctor
 ```
 
-Confira o perfil e, se usar uma API, a distribuição dos modelos. Com o reinício bloqueado, procure a mensagem `TUNING_NO_REBOOT=1 · reinício bloqueado`. Se aparecer `Pronto para simular com plan`, a preparação local terminou. Até aqui, nenhum modelo recebeu uma solicitação de inferência.
+Confira o perfil, o modo de permissões e, se usar uma API, a distribuição dos modelos. Com o reinício bloqueado, procure a mensagem `TUNING_NO_REBOOT=1 · reinício bloqueado`. Se aparecer `Pronto para simular com plan`, a preparação local terminou. Até aqui, nenhum modelo recebeu uma solicitação de inferência.
+
+> [!IMPORTANT]
+> O lançador solicita `bypassPermissions` em todas as análises do Claude Code. Esse modo dispensa as confirmações que o cliente permite pular. A [documentação de permissões do Claude Code](https://code.claude.com/docs/en/permissions) recomenda um ambiente isolado, como uma VM. Confira a origem dos arquivos antes de executar o projeto, especialmente em uma sessão administrativa. O processo herda os privilégios do terminal. As políticas do sistema e do cliente continuam valendo.
 
 #### 2A. Teste a instalação antes do tuning (opcional)
 
@@ -394,6 +397,8 @@ node src/validate.mjs
 ```
 
 O script verifica as versões das ferramentas, compara o perfil do Claude Code com a configuração esperada e executa a suíte local em ambientes de teste. Sem opções, dispensa chamadas a modelos e preserva os parâmetros do sistema. Procure `Suíte local concluída` e confira o caminho de `VALIDACAO.md`. Se aparecer `Validação incompleta`, corrija a falha e repita o teste antes de continuar.
+
+**Quer testar também o Claude Code com a conta escolhida?** Na etapa 2A, use `node src/validate.mjs --live` no lugar do teste local. Ele já inclui a suíte local. Depois, envia um exemplo sintético ao modelo e exige evidência de diagnóstico MCP, revisão de rollback e validação da decisão. Por último, executa o workflow com dois revisores. Confira os resultados em `VALIDACAO.md`. A chamada consome cota, preserva os parâmetros do computador e dispensa uma carga real. A sessão interativa `teams` tem verificação própria.
 
 ### 3. Simule o tuning
 
@@ -417,7 +422,7 @@ O perfil mais rápido pode elevar o consumo, o calor e o ruído. Para preservar 
 
 ### 4. Aplique o tuning
 
-**É aqui que os ajustes podem ser gravados.** Mantenha a mesma tarefa em execução. Use um terminal comum no console local. No Linux e no macOS, se o ajuste exigir privilégios, execute `sudo -v` antes da aplicação. No Windows, use o PowerShell comum. Mantenha o Claude Code sem elevação.
+**É aqui que os ajustes podem ser gravados.** Mantenha a mesma tarefa em execução. Use o console local. O laboratório aceita o PowerShell com ou sem elevação. Se o ajuste exigir uma permissão do Windows, use uma sessão que já tenha essa autorização. No Linux e no macOS, valide `sudo -v` para as operações que exigem `sudo -n`. Para a conferência e o rollback, preserve o clone e o acesso aos arquivos daquela execução.
 
 ```sh
 node src/tuning.mjs apply --seconds 30
@@ -538,10 +543,39 @@ node src/tuning.mjs init
 node src/tuning.mjs doctor
 ```
 
-Com os dois modelos do exemplo, o `doctor` deve mostrar `FABLE=qwen4-max · OPUS=qwen4-max · SONNET=deepseek-v4.1-flash · HAIKU=deepseek-v4.1-flash`. O Qwen inicia a análise e o DeepSeek atende os subagentes. Confira se sua conta oferece os modelos escolhidos. Com o diagnóstico concluído, siga para [simular o tuning](#3-simule-o-tuning).
+Com os dois modelos do exemplo, o `doctor` deve mostrar `FABLE=qwen4-max · OPUS=qwen4-max · SONNET=deepseek-v4.1-flash · HAIKU=deepseek-v4.1-flash`. O Qwen inicia a análise e o DeepSeek atende os subagentes. Confira se sua conta oferece os modelos escolhidos. Se quiser validar a integração antes de [simular o tuning](#3-simule-o-tuning), execute `node src/validate.mjs --live` na etapa 2A.
 
 > [!CAUTION]
 > Também é possível fornecer o valor diretamente com `--token "VALOR"` ou `--apikey "VALOR"`. Nesse caso, o programa salva a credencial sem perguntar. A linha de comando pode aparecer no histórico do terminal ou na lista de processos. Prefira a entrada oculta. Para automação, use `config --from-env`.
+
+#### Quando o teste do OpenCode falha
+
+**Chave pessoal ou conta de serviço?** No [Go e Go Plus](https://opencode.ai/docs/console/go/), use uma chave pessoal do assinante ou uma chave de serviço do workspace. Para Go Teams, o guia indica a chave pessoal de um membro. Uma [conta de serviço](https://opencode.ai/docs/console/api) tem orçamento e permissões próprios. A permissão `Models only` permite listar e chamar modelos. Confira a validade da chave e os modelos permitidos antes de mudar permissões. Use `--token` nos dois casos.
+
+**Como conferir a chave sem gastar tokens de inferência?** Depois de `init`, você pode substituir o `doctor` da etapa 2 pelo comando abaixo, exclusivo do Go.
+
+```sh
+node src/tuning.mjs doctor --go-access
+```
+
+O comando consulta o [uso do Go](https://opencode.ai/docs/console/go/) via HTTPS e mostra o percentual consumido em cinco horas, na semana e no mês. A resposta **consulta aceita** confirma o acesso à consulta. A autorização para cada modelo e o funcionamento das ferramentas ainda dependem do `--live`. O `doctor` sem essa opção mantém a verificação local da configuração do Go.
+
+A mensagem antiga “Nenhum ajuste autorizado” indicava que o executor parou antes da escrita. Ela aparecia também quando o cliente encerrava por tempo, cota ou limite de turnos. Só essa frase não identifica uma recusa de autenticação.
+
+1. Confira a conta no [painel do OpenCode](https://opencode.ai/console). Use uma chave vigente do workspace com Go. A URL do Go termina em `/go/anthropic`. A rota `/inference/anthropic` usa o Console fora do Go e pode consumir saldo. O Claude Code acrescenta `/v1/messages` à base.
+2. Se a URL estiver errada, corrija a configuração com `node src/tuning.mjs config --opencode --models "qwen4-max,deepseek-v4.1-flash" --token`. Se só a chave mudou, use `node src/tuning.mjs config --token`. Cole o valor completo sem `Bearer`. Preserve o prefixo original da chave.
+3. Execute `node src/tuning.mjs init`, depois `node src/tuning.mjs doctor` e então `node src/validate.mjs --live`. O teste consome cota e grava `VALIDACAO.md`. Verifique se a saída indica **OpenCode Go**, **ANTHROPIC_AUTH_TOKEN** e a origem esperada. Uma configuração de API em `.claude/provider.local.env` tem prioridade sobre as variáveis do terminal.
+4. Localize a última etapa iniciada. O **teste 1/2** exige diagnóstico MCP, revisão do subagente e decisão válida. O **teste 2/2** confere o workflow com dois revisores. Uma falha nessa segunda etapa pode ocorrer mesmo depois de a primeira chamada funcionar.
+
+| Indicação do cliente | O que conferir |
+| --- | --- |
+| HTTP 401 ou autenticação recusada | Validade da chave, workspace e rota. Troque uma chave expirada ou exposta. |
+| HTTP 403 ou acesso recusado | Plano, permissões e acesso aos dois modelos. O [Go exige a região Global para DeepSeek](https://opencode.ai/docs/console/go/). Se a política do workspace restringir a região, escolha outro modelo permitido. |
+| Cobrança, cota ou limite de uso | Saldo, franquia do modelo e prazo para renovação. |
+| Modelo ou rota indisponível | ID no catálogo do plano e URL sem `/v1`. |
+| Limite de turnos, decisão divergente ou workflow incompleto | Confira a versão do CLI e o suporte a ferramentas. Preserve as verificações do executor. |
+
+Para isolar uma falha de modelo, use um único ID permitido, por exemplo `node src/tuning.mjs config --models "glm-5.4"`. Repita o passo 3. Para restaurar a dupla, rode `node src/tuning.mjs config --models "qwen4-max,deepseek-v4.1-flash"` e repita o passo 3. A opção `--models` sozinha preserva a credencial. Evite compartilhar o arquivo local ou a saída de `env`, que revela parte do segredo.
 
 #### Exemplo com outra API compatível com Messages da Anthropic
 
@@ -654,7 +688,7 @@ O lançador reconhece o endereço do Go e carrega o [exemplo de configuração](
   },
   "teammateMode": "in-process",
   "permissions": {
-    "defaultMode": "dontAsk",
+    "defaultMode": "bypassPermissions",
     "allow": [
       "Agent",
       "Skill",
@@ -754,7 +788,7 @@ Como o Claude chama JavaScript sem receber um terminal? O cliente inicia `node s
 | Ferramenta | Operação autorizada |
 | --- | --- |
 | `mcp__tuning__diagnostico` | Retornar a medição agregada daquela execução e os candidatos filtrados |
-| `mcp__tuning__validar` | Conferir os IDs e simular o plano com os valores autorizados |
+| `mcp__tuning__validar` | Conferir os IDs e devolver o JSON com `aplicar` e `motivo` que o modelo deve repetir |
 
 O [servidor MCP](../src/bridge.mjs) não recebe caminhos nem oferece ferramentas de escrita, exclusão, rollback ou reinício. O executor verifica a decisão novamente fora da conversa.
 
@@ -777,6 +811,8 @@ node src/tuning.mjs teams --seconds 15
 O lançador abre o Claude Code CLI interativo com `/tuning`, configuração `in-process` e `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`. A skill pede uma equipe para avaliar desempenho e reversibilidade. O líder escolhe a skill do sistema, reúne os pareceres e apresenta a revisão. Aguarde a conclusão dos colegas e saia da conversa para finalizar o relatório local. O relatório contém medições e candidatos. O parecer fica na conversa. Essa modalidade não altera o sistema.
 
 [Agent Teams](https://code.claude.com/docs/en/agent-teams) é experimental. O modo `-p` aceita subagentes e não inicia equipes. A criação efetiva de colegas na sessão interativa depende da versão, das permissões e do suporte do modelo a ferramentas. Para execução sem intervenção, escolha `plan` ou `apply`. O cliente interativo pode exigir confiança na pasta e autenticação.
+
+Em `teams`, a primeira abertura pode pedir tema, confiança na pasta e confirmação do modo de permissões. Confira o caminho e use um ambiente isolado. O aviso `Instruction file not loaded` para `CLAUDE.md` ou `AGENTS.md` pode aparecer porque o perfil bloqueia `Read`. Mantenha o bloqueio. O lançador fornece as regras da decisão e a skill `/tuning` orienta a equipe. Confira as ações com `node src/validate.mjs --team ID` após sair.
 
 #### Como sabemos se o Claude realmente criou a equipe?
 
@@ -812,7 +848,7 @@ node src/validate.mjs
 node src/validate.mjs --live
 ```
 
-O primeiro comando roda os testes locais e verifica se os dois perfis publicados e o arquivo gerado estão sincronizados. O segundo usa a conta selecionada e um cenário sintético com um candidato. O teste confere diagnóstico, delegação, validação MCP e concordância com a decisão final. Em seguida verifica a execução do workflow. O custo depende do provedor.
+Escolha uma das duas modalidades. A primeira confere os testes locais e os perfis publicados. A segunda inclui essas verificações e usa a conta selecionada com um cenário sintético que contém um candidato. O teste confere diagnóstico, delegação, validação MCP e concordância com a decisão final. Em seguida verifica a execução do workflow. O custo depende do provedor.
 
 Para o teste interativo, rode `node src/tuning.mjs teams` com a API externa. Na assinatura o histórico pessoal fica fora desta verificação. Depois de receber os dois pareceres e as confirmações, encerre com `/exit`. Use `node src/validate.mjs --team ID` com o ID da rodada. Se o líder responder com uma decisão vazia sem criar os colegas, o verificador recusa a rodada.
 
@@ -853,9 +889,9 @@ sudo -v
 ./tuning.sh apply --seconds 30
 ```
 
-O `sudo -v` valida sua autorização antes da etapa automática e pode pedir a senha local. Somente comandos específicos usam `sudo -n`. Se a autorização expirar, o programa registra a falha. Não rode o Claude Code como root.
+O `sudo -v` valida sua autorização antes da etapa automática e pode pedir a senha local. Somente comandos específicos usam `sudo -n`. Se a autorização expirar, o programa registra a falha. Se o cliente recusar o modo solicitado, consulte a mensagem e preserve as restrições da instalação.
 
-**Windows · PowerShell sem elevação**
+**Windows · PowerShell**
 
 ```powershell
 powercfg /getactivescheme
@@ -879,7 +915,7 @@ sudo -v
 ./tuning.sh apply --deep --seconds 30 --job-mib 1536
 ```
 
-**Windows em terminal comum**
+**Windows · PowerShell**
 
 ```powershell
 node src/tuning.mjs plan --deep --seconds 30 --job-mib 1536
@@ -906,7 +942,7 @@ node src/tuning.mjs plan --deep --only cpu_max_ac
 node src/tuning.mjs plan --deep --only compressao
 ```
 
-**Quando uma operação exige administrador no Windows**, abra outro PowerShell com a autorização adequada. Confira primeiro o código local e a origem do clone. Não passe a chave da API para esse terminal. Restrinja a execução à hipótese escolhida.
+**Quando uma operação exige administrador no Windows**, use o PowerShell com a autorização adequada. Confira a origem do clone e os arquivos executados. Para testar apenas a compressão, você pode executar a regra local sem API.
 
 ```powershell
 Set-Location "$HOME\devops\os-tuning\0001_tuning_so"
@@ -919,7 +955,7 @@ Depois de avaliar o resultado dessa simulação, a forma de aplicar a mesma regr
 node src/tuning.mjs apply --local --deep --only compressao --seconds 30
 ```
 
-`--local` desliga a consulta ao modelo e seleciona **todos os candidatos elegíveis após os filtros**. As verificações, a leitura posterior, o diário e o rollback continuam ativos. Use `--only` para conter o escopo. O executor volta a medir em cada chamada. Para restaurar um ajuste privilegiado, use o mesmo nível de autorização com `rollback ID`. O componente que chama o Claude recusa execução elevada.
+`--local` desliga a consulta ao modelo e seleciona **todos os candidatos elegíveis após os filtros**. As verificações, a leitura posterior, o diário e o rollback continuam ativos. Use `--only` para conter o escopo. O executor volta a medir em cada chamada. Para restaurar um ajuste privilegiado, use o mesmo nível de autorização com `rollback ID`.
 
 ### Experimente uma sessão com CPU e memória ajustadas
 
@@ -1082,6 +1118,29 @@ powercfg /getactivescheme
 ```
 
 A conferência encontrou Alto desempenho. A reversão recuperou o GUID do Equilibrado. O horário do último boot, a configuração DNS observada e o estado do agente SSH permaneceram iguais. A sonda passou de 354,7 para 309 MiB/s sob carga. O teste demonstrou aplicação e reversão. Para saber se a mudança vale a pena, ainda precisamos repetir a tarefa de trabalho sob condições comparáveis.
+
+### O que mudou ao repetir o ciclo com uma janela maior?
+
+Na rodada seguinte, rodamos o Claude Code CLI com OpenCode Go em um Windows 11 virtualizado, com dez processadores lógicos. O `node src/validate.mjs --live` confirmou a revisão via MCP e um workflow com dois revisores em um exemplo sintético. No teste do sistema, mantivemos sete tarefas de SHA-256 em paralelo e usamos GLM como modelo principal e DeepSeek para a revisão.
+
+```powershell
+$env:TUNING_NO_REBOOT = '1'
+node src/tuning.mjs plan --deep --only energia --seconds 15
+node src/tuning.mjs apply --deep --only energia --seconds 15
+node src/tuning.mjs audit --seconds 15
+node src/tuning.mjs validate
+# Confira o relatório e substitua o ID fictício pelo do apply.
+node src/tuning.mjs rollback 20000101T120000Z-a1b2c3d4
+powercfg /getactivescheme
+```
+
+| Etapa | Perfil durante as coletas | Vazão inicial | Vazão final | Variação |
+| --- | --- | ---: | ---: | ---: |
+| `plan` | Equilibrado | 531,5 MiB/s | 489,3 MiB/s | −7,9% |
+| `apply` | Equilibrado → Alto desempenho | 502,6 MiB/s | 459,2 MiB/s | −8,6% |
+| `audit` | Alto desempenho | 436,8 MiB/s | 461,6 MiB/s | +5,7% |
+
+O `validate` confirmou a troca de perfil e o rollback recuperou o plano original sem reiniciar. A sonda já tinha variado −7,9% com o mesmo perfil. A queda de 8,6% no `apply` e a alta de 5,7% no `audit` mostram por que uma rodada isolada é insuficiente para atribuir a variação ao ajuste. CPU máxima na tomada, compressão de memória e paginação automática permaneceram como estavam.
 
 ### E se a carga terminar enquanto o modelo pensa?
 

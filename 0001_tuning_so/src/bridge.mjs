@@ -12,7 +12,7 @@ const tools = [
     {
         name: "validar",
         description:
-            "Confere uma decisão e simula o plano. Não grava no sistema.",
+            "Valida os nomes elegíveis. Devolve o JSON final com aplicar e motivo. Não grava no sistema.",
         inputSchema: {
             type: "object",
             properties: {
@@ -67,9 +67,17 @@ for await (const line of createInterface({ input: process.stdin })) {
             let value;
             if (name === "diagnostico" && !Object.keys(args).length)
                 value = data;
-            else if (name === "validar")
-                value = decision(JSON.stringify(args), data.candidatos);
-            else throw new Error();
+            else if (name === "validar") {
+                const validated = decision(
+                    JSON.stringify(args),
+                    data.candidatos,
+                );
+                // A resposta do MCP e a decisão final têm o mesmo formato. Somente o executor resolve os valores.
+                value = {
+                    aplicar: Object.keys(validated.plano),
+                    motivo: validated.motivo,
+                };
+            } else throw new Error();
             result = {
                 content: [{ type: "text", text: JSON.stringify(value) }],
             };

@@ -9,12 +9,14 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { admin, check, so } from "./system.mjs";
+import { check, so } from "./system.mjs";
 import { configure, skills } from "./claude.mjs";
 import {
     aliases,
     roles,
     hasProviderFile,
+    goAccess,
+    providerSource,
     restartBlocked,
 } from "./provider.mjs";
 
@@ -44,7 +46,7 @@ function readLocal(name) {
     );
     return readFileSync(f, "utf8");
 }
-export function doctor({ local }) {
+export async function doctor({ local, "go-access": access }) {
     console.log("Verificação local · " + so + " · Node " + process.version);
     const git = cli("git", ["--version"], "Instale Git e confira o PATH.");
     const claude = cli(
@@ -94,6 +96,11 @@ export function doctor({ local }) {
             ? "TUNING_NO_REBOOT=1 · reinício bloqueado"
             : "TUNING_NO_REBOOT=0 · confirmação humana obrigatória",
     );
+    console.log(
+        "Permissões do Claude Code · " +
+            cfg.settings.permissions.defaultMode +
+            " · ferramentas limitadas ao modo escolhido",
+    );
     console.log("Perfil · " + cfg.provider + " · " + cfg.model);
     if (cfg.provider !== "claude") {
         console.log(
@@ -107,11 +114,14 @@ export function doctor({ local }) {
                 (hasProviderFile() ? "arquivo privado" : "terminal"),
         );
     }
-    if (!local) {
+    if (access) {
         check(
-            !admin(),
-            "Abra o terminal como usuário comum para usar o Claude Code.",
+            cfg.provider === "go",
+            "Selecione o perfil OpenCode Go com config e init.",
         );
+        console.log(await goAccess(providerSource()));
+    }
+    if (!local) {
         if (cfg.provider === "claude") {
             const hint =
                 "Confira a assinatura com claude auth status e faça claude auth login se necessário.";
@@ -136,7 +146,9 @@ export function doctor({ local }) {
     console.log(
         local
             ? "Pronto para diagnóstico local."
-            : "Pronto para simular com plan. Autenticação remota e cota não testadas.",
+            : access
+              ? "Verificação da conta concluída."
+              : "Pronto para simular com plan. Autenticação remota e cota não testadas.",
     );
     console.log("Nenhuma inferência solicitada. Nenhum ajuste aplicado.");
     if (!local)

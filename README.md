@@ -18,7 +18,7 @@ Na primeira vez, [prepare o projeto e escolha a conta](./0001_tuning_so/README.m
 | --- | --- | --- |
 | 1 | `node src/tuning.mjs init` | Prepara o perfil do Claude Code. |
 | 2 | `node src/tuning.mjs doctor` | Confere se o ambiente está pronto. |
-| 2A · Opcional | `node src/validate.mjs` | Testa a instalação antes do tuning e gera `VALIDACAO.md`. Recomendado no primeiro uso e após atualizar o projeto. |
+| 2A · Opcional | `node src/validate.mjs` | Testa a instalação antes do tuning e gera `VALIDACAO.md`. Para incluir o teste da API, use `node src/validate.mjs --live` no lugar do comando local. Consome cota. |
 | 3 | `node src/tuning.mjs plan --seconds 30` | Simula o tuning e mostra a proposta sem alterar o sistema. |
 | **4** | **`node src/tuning.mjs apply --seconds 30`** | **Executa o tuning** e registra o antes e o depois. |
 | 5 | `node src/tuning.mjs audit --seconds 30` | Mede a máquina após o tuning e gera um relatório independente. |

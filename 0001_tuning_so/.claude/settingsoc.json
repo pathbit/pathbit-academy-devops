@@ -14,7 +14,7 @@
   },
   "teammateMode": "in-process",
   "permissions": {
-    "defaultMode": "dontAsk",
+    "defaultMode": "bypassPermissions",
     "allow": [
       "Agent",
       "Skill",

@@ -323,9 +323,9 @@ test("Teams é interativo", () => {
     assert.match(interactive, /os-retorno/);
     assert.match(interactive, /SendMessage/);
     assert.doesNotMatch(skills("windows"), /SendMessage/);
-    assert.ok(args.includes("dontAsk"));
+    assert.ok(args.includes("bypassPermissions"));
 });
-test("Bypass somente sem ferramentas", () => {
+test("Modo solo com bypass e sem ferramentas", () => {
     const { args } = request(
         mac,
         {},
@@ -453,7 +453,7 @@ for (const p of ["go", "api", "claude"]) {
         const s = profile(p);
         assert.equal(s.disableWorkflows, false);
         assert.equal(s.env.CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS, "2");
-        assert.equal(s.permissions.defaultMode, "dontAsk");
+        assert.equal(s.permissions.defaultMode, "bypassPermissions");
         for (const t of [
             ...teamTools,
             "Workflow(tuning-review)",
@@ -896,7 +896,7 @@ function simulatedHost(t) {
 import {readFileSync,writeFileSync,existsSync} from "node:fs";
 export const so="windows",balanced="${balanced}",saver="${saver}",fast="${fast}",sysctls={windows:{}};
 export function check(ok,m){if(!ok)throw Error(m)}
-export const admin=()=>false,shell=()=>1,snapshot=()=>JSON.parse(readFileSync("mock.json")),sample=snapshot;
+export const shell=()=>1,snapshot=()=>JSON.parse(readFileSync("mock.json")),sample=snapshot;
 export function restart(){writeFileSync("unexpected","restart")}
 export function change(k,v){
  const s=snapshot();s[k]=v;writeFileSync("mock.json",JSON.stringify(s));
@@ -1016,7 +1016,11 @@ test("MCP · o lançador e o processo filho usam o mesmo contrato de medição",
         JSON.parse(info.result.content[0].text).candidatos,
         choices,
     );
-    assert.deepEqual(JSON.parse(result.result.content[0].text).plano, choices);
+    assert.deepEqual(JSON.parse(result.result.content[0].text), answer);
+    assert.deepEqual(
+        decision(result.result.content[0].text, choices).plano,
+        choices,
+    );
 });
 
 const external = {
@@ -2334,4 +2338,212 @@ test("Relatório · validate recupera as janelas do apply e separa o audit", (t)
     assert.match(m.cli("validate").stdout, /Comparação indisponível/);
     assert.equal(m.cli("rollback", id).status, 0);
     assert.equal(m.state(), balanced);
+});
+
+test("Permissões · o lançador usa bypass em todos os modos e limita as ferramentas", () => {
+    for (const mode of ["plan", "apply", "teams", "workflow"]) {
+        for (const provider of ["claude", "go"]) {
+            const { args } = request(
+                win,
+                {},
+                {
+                    provider,
+                    settings: profile(provider),
+                    model: provider === "go" ? models[0] : undefined,
+                },
+                { mode },
+                ".",
+                { ANTHROPIC_BASE_URL: goURL, ANTHROPIC_AUTH_TOKEN: "fake" },
+            );
+            assert.equal(
+                args[args.indexOf("--permission-mode") + 1],
+                "bypassPermissions",
+            );
+            assert.ok(args.includes("--strict-mcp-config"));
+            assert.equal(
+                args[args.indexOf("--tools") + 1],
+                mode === "teams"
+                    ? teamTools.join(",")
+                    : mode === "workflow"
+                      ? "Workflow"
+                      : "Agent",
+            );
+        }
+    }
+});
+test("Permissões · init migra apenas presets antigos que permanecem íntegros", (t) => {
+    const { cli, cwd } = fixture(t);
+    const file = join(cwd, ".claude", "settings.local.json");
+    const old = config("claude");
+    old.permissions.defaultMode = "dontAsk";
+    writeFileSync(file, JSON.stringify(old));
+    assert.equal(cli("init").status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(file)), profile("claude"));
+    old.permissions.allow.push("Bash");
+    writeFileSync(file, JSON.stringify(old));
+    assert.equal(cli("init").status, 1);
+    assert.deepEqual(JSON.parse(readFileSync(file)), old);
+});
+
+import { failureReason } from "../src/claude.mjs";
+test("Diagnóstico · classifica falhas sem revelar a saída do provedor", () => {
+    const privateData = "segredo-de-teste";
+    for (const [input, expected] of [
+        [{ error: { code: "ETIMEDOUT" } }, /240/],
+        [
+            {
+                stdout: JSON.stringify({
+                    type: "result",
+                    subtype: "error_max_turns",
+                    result: privateData,
+                }),
+            },
+            /turnos/,
+        ],
+        [{ stderr: "429 " + privateData }, /cota/],
+        [
+            {
+                stdout: JSON.stringify({
+                    type: "result",
+                    errors: ["401 " + privateData],
+                }),
+            },
+            /Autenticação/,
+        ],
+        [{ stderr: "bypassPermissions " + privateData }, /permissões/],
+        [{ stdout: privateData, status: 3 }, /saída 3/],
+    ]) {
+        const message = failureReason(input);
+        assert.match(message, expected);
+        assert.ok(!message.includes(privateData));
+    }
+});
+
+test("OpenCode · explica o sufixo da URL e preserva a rota do plano", () => {
+    for (const suffix of ["/v1", "/v1/", "/v1/messages"])
+        assert.throws(
+            () =>
+                apiCredentials({
+                    ANTHROPIC_BASE_URL: goURL + suffix,
+                    ANTHROPIC_AUTH_TOKEN: "teste",
+                }),
+            /remova .*config --opencode --token/,
+        );
+    for (const base of [goURL, "https://opencode.ai/inference/anthropic"]) {
+        const auth = apiCredentials({
+            ANTHROPIC_BASE_URL: base,
+            ANTHROPIC_AUTH_TOKEN: "teste",
+        });
+        assert.equal(auth.base, base);
+        assert.ok(auth.bearer);
+    }
+});
+test("Claude Code · separa falhas do provedor de uma decisão sem autorização local", () => {
+    const data = "segredo-do-provedor";
+    for (const [text, pattern] of [
+        ["API Error: 401", /HTTP 401/],
+        ["authentication_error", /Autenticação/],
+        ["Invalid API key", /Autenticação/],
+        ["403 Forbidden", /HTTP 403/],
+        ["402 billing_error", /saldo/],
+        ["404", /Modelo ou rota/],
+        ["model_not_found", /Modelo ou rota/],
+        ["429", /cota/],
+        ["503", /indisponível/],
+        ["ECONNRESET", /conexão/],
+    ]) {
+        const stdout =
+            "warning\n" +
+            JSON.stringify({
+                type: "assistant",
+                error: "api_error",
+                message: {
+                    content: [{ type: "text", text: text + " " + data }],
+                },
+            }) +
+            "\n" +
+            JSON.stringify({
+                type: "result",
+                is_error: true,
+                subtype: "error_during_execution",
+            });
+        const reason = failureReason({ stdout });
+        assert.match(reason, pattern);
+        assert.ok(!reason.includes(data));
+    }
+    assert.doesNotMatch(
+        failureReason({ stderr: "Nenhum ajuste autorizado." }),
+        /401|Autenticação/,
+    );
+});
+
+import { goAccess } from "../src/provider.mjs";
+test("doctor --go-access · só consulta a rota oficial, sem seguir redirecionamentos", async () => {
+    const source = {
+        ANTHROPIC_BASE_URL: goURL,
+        ANTHROPIC_AUTH_TOKEN: "privado",
+    };
+    let calls = 0;
+    const get = async (url, opts) => {
+        calls++;
+        assert.equal(url, "https://opencode.ai/inference/go/v1/usage");
+        assert.equal(opts.redirect, "manual");
+        assert.equal(opts.headers.Authorization, "Bearer privado");
+        assert.equal(opts.body, undefined);
+        const ok = { status: "ok", percent: 10 };
+        return Response.json({
+            usage: {
+                rolling: ok,
+                weekly: ok,
+                monthly: { status: "rate-limited", percent: 100 },
+            },
+            extra: "privado",
+        });
+    };
+    await assert.rejects(goAccess(external, get), /exige a URL/);
+    await assert.rejects(
+        goAccess(
+            {
+                ...source,
+                ANTHROPIC_BASE_URL: "https://opencode.ai/inference/anthropic",
+            },
+            get,
+        ),
+        /exige a URL/,
+    );
+    const msg = await goAccess(source, get);
+    assert.match(msg, /mês 100% .*limite atingido/);
+    assert.doesNotMatch(msg, /privado/);
+    assert.equal(calls, 1);
+    for (const status of [302, 401, 403, 429, 503]) {
+        await assert.rejects(
+            goAccess(source, async () => new Response("privado", { status })),
+            (e) =>
+                e.message.includes("HTTP " + status) &&
+                !e.message.includes("privado"),
+        );
+    }
+    await assert.rejects(
+        goAccess(source, async () => new Response("privado")),
+        /não reconhecida/,
+    );
+    await assert.rejects(
+        goAccess(source, async () => {
+            throw Error("privado");
+        }),
+        /falha de conexão/,
+    );
+});
+test("doctor --go-access · opções locais e outros comandos não consultam a API", (t) => {
+    const { cli } = fixture(t);
+    for (const args of [
+        ["doctor", "--local"],
+        ["apply"],
+        ["init"],
+        ["validate"],
+    ]) {
+        const r = cli(...args, "--go-access");
+        assert.notEqual(r.status, 0);
+        assert.match(r.stderr, /Use doctor --go-access/);
+    }
 });

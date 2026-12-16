@@ -58,12 +58,6 @@ const powershell = (script) =>
         "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';" +
             script,
     );
-export const admin = () =>
-    so === "windows"
-        ? powershell(
-              "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)",
-          ) === "True"
-        : process.getuid() === 0;
 const optional = (fn) => {
     try {
         return fn();

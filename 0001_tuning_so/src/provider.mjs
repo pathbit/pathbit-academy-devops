@@ -87,6 +87,15 @@ export function apiEndpoint(value) {
     const raw = value?.trim();
     check(raw, "Informe ANTHROPIC_BASE_URL ou use config --url.");
     const url = URL.parse(raw);
+    if (
+        url?.hostname === "opencode.ai" &&
+        /\/v1(?:\/messages)?\/*$/i.test(url.pathname)
+    )
+        throw Error(
+            "OpenCode · remova /v1 ou /v1/messages. Para Go, use " +
+                goURL +
+                " ou config --opencode --token. O Claude Code acrescenta /v1/messages.",
+        );
     check(
         url &&
             /^https:\/\/[^/]/i.test(raw) &&
@@ -100,7 +109,9 @@ export function apiEndpoint(value) {
     const opencode = endpoints.has(base);
     check(
         url.hostname !== "opencode.ai" || opencode,
-        "Confira a URL base Anthropic indicada pelo OpenCode.",
+        "Confira a URL base Anthropic indicada pelo OpenCode. Para Go, use " +
+            goURL +
+            ".",
     );
     return { base, opencode, host: url.host };
 }
@@ -120,4 +131,69 @@ export function apiCredentials(source) {
         "Uma chave OpenCode exige uma URL oficial.",
     );
     return { base, key, opencode, bearer: opencode || !!token };
+}
+
+// Consulta explícita e sem inferência. Nunca encaminhe o token a outro domínio.
+export async function goAccess(source, get = fetch) {
+    const { base, key } = apiCredentials(source);
+    check(
+        base === goURL,
+        "doctor --go-access exige a URL do OpenCode Go. Confira config e init.",
+    );
+    let r;
+    try {
+        r = await get("https://opencode.ai/inference/go/v1/usage", {
+            headers: {
+                Authorization: "Bearer " + key,
+                Accept: "application/json",
+            },
+            redirect: "manual",
+            signal: AbortSignal.timeout(15000),
+        });
+    } catch {
+        throw Error(
+            "OpenCode Go · falha de conexão ao consultar o uso. Confira rede, DNS e certificados.",
+        );
+    }
+    if (!r.ok) {
+        const hint = {
+            401: "Credencial recusada. Confira validade e workspace. Use config --token para trocar a chave.",
+            403: "Consulta recusada. Confira acesso ao plano e permissões da conta.",
+            429: "Limite atingido. Confira a cota e tente mais tarde.",
+        }[r.status];
+        throw Error(
+            "OpenCode Go · HTTP " +
+                r.status +
+                " · " +
+                (hint ?? "Não foi possível verificar o uso."),
+        );
+    }
+    const data = await r.json().catch(() => null);
+    const meters = [
+        ["rolling", "5 h"],
+        ["weekly", "semana"],
+        ["monthly", "mês"],
+    ];
+    const lines = meters.map(([key, label]) => {
+        const m = data?.usage?.[key];
+        check(
+            ["ok", "rate-limited"].includes(m?.status) &&
+                Number.isInteger(m.percent) &&
+                m.percent >= 0 &&
+                m.percent <= 100,
+            "Resposta de uso do OpenCode Go não reconhecida.",
+        );
+        return (
+            label +
+            " " +
+            m.percent +
+            "%" +
+            (m.status === "rate-limited" ? " (limite atingido)" : "")
+        );
+    });
+    return (
+        "OpenCode Go · consulta aceita · uso " +
+        lines.join(" · ") +
+        ". O acesso aos modelos é testado com node src/validate.mjs --live."
+    );
 }
