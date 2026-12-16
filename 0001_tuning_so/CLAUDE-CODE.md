@@ -28,42 +28,96 @@ git --version
 claude --version
 ```
 
-## 2. Escolha a rota
+## 2. Escolha como autenticar o Claude Code
 
-> [!IMPORTANT]
-> O OpenCode Go é uma opção para controlar o custo por rodada. A sua assinatura compatível do Claude Code também pode ser usada. Verifique as cotas e as regras de tratamento dos dados da sua organização.
+Em um clone novo, `node src/tuning.mjs init` seleciona a assinatura do Claude Code. Se ainda não entrou na conta, execute `claude auth login`. Para configurar outra API, siga a seção opcional abaixo e depois confira o perfil.
 
-| Escolha | Perfil do projeto | Comando |
-| --- | --- | --- |
-| OpenCode Go | [settingsoc.json](.claude/settingsoc.json) | `node src/tuning.mjs init --provider go` |
-| Assinatura do Claude | [settings-claude.json](.claude/settings-claude.json) | `node src/tuning.mjs init --provider claude` |
+**Antes de fazer o tuning, rode o diagnóstico do projeto.**
 
-O Claude Code reconhece **`.claude/settings.local.json`**. Os nomes acima são os modelos de configuração publicados pelo laboratório. O comando `init` confere o perfil e gera o arquivo local. Versões anteriores reconhecidas são migradas. Se o arquivo tiver edições próprias, o processo para antes de substituí-lo.
+```bash
+node src/tuning.mjs doctor
+```
+
+O `doctor` verifica o sistema, Node.js, Git, Claude Code, permissões do perfil, skills, MCP, workflow, diretório de relatórios e trava de escrita. No clone Git, também confere se as configurações privadas estão ignoradas. Com a assinatura, consulta `claude auth status --json` e não imprime seus dados pessoais. Com API, verifica a URL, a presença da credencial e o mapa de modelos. Uma pendência devolve código diferente de zero. Corrija o item indicado e repita o comando.
+
+A mensagem `Pronto para simular com plan` confirma a preparação local. A validade da credencial no servidor, o saldo e o acesso efetivo aos modelos só podem ser confirmados durante uma chamada real. Se você quer apenas medir a máquina, use `doctor --local` para dispensar a conferência da conta.
+
+> [!NOTE]
+> **Até aqui nenhuma solicitação de inferência foi enviada.** `init`, `doctor`, `validate.mjs` sem `--live`, `audit` e `plan --local` funcionam sem chamar modelos. `plan` e `apply` com IA, `teams`, `workflow` e `validate.mjs --live` podem consumir cota.
+
+### API externa opcional
+
+Se você já usa sua assinatura, pule esta configuração. Para uma API compatível com Messages da Anthropic, configure o provedor **uma vez por clone**. Usamos o [OpenCode Go](https://opencode.ai/docs/console/go/) como exemplo para controlar o custo de consultas recorrentes. Os preços, a disponibilidade e a política de dados dependem do serviço escolhido.
+
+#### 1. Crie o arquivo particular
+
+Na pasta `0001_tuning_so`, copie o [modelo de configuração](.claude/provider.env.example). Os comandos preservam o conteúdo de um arquivo existente.
+
+**Linux e macOS · Bash ou Zsh**
+
+```bash
+(umask 077 && cp -n .claude/provider.env.example .claude/provider.local.env)
+chmod 600 .claude/provider.local.env
+```
+
+**Windows · PowerShell**
+
+```powershell
+if (-not (Test-Path .claude/provider.local.env)) {
+    Copy-Item .claude/provider.env.example .claude/provider.local.env
+}
+```
+
+Edite `.claude/provider.local.env` em um editor de texto. No Windows, salve em UTF-8 e restrinja a leitura à sua conta. Preencha o endereço e a credencial do mesmo provedor.
+
+```dotenv
+ANTHROPIC_BASE_URL=https://opencode.ai/inference/go/anthropic
+ANTHROPIC_API_KEY=
+ANTHROPIC_AUTH_TOKEN=
+ANTHROPIC_MODELS=
+```
+
+| Campo | Como preencher |
+| --- | --- |
+| `ANTHROPIC_BASE_URL` | URL base HTTPS, sem credenciais, parâmetros ou `/v1/messages`. O cliente acrescenta o caminho da API. |
+| `ANTHROPIC_API_KEY` | Chave do serviço para autenticação por `x-api-key`. No exemplo OpenCode, pode informar a chave aqui. |
+| `ANTHROPIC_AUTH_TOKEN` | Token Bearer sem o prefixo `Bearer`. Se os dois campos estiverem preenchidos, o token tem prioridade. Só uma credencial é enviada. |
+| `ANTHROPIC_MODELS` | Deixe vazio no OpenCode. Para outra API, use de um a quatro IDs separados por vírgula, do mais poderoso ao mais econômico. |
+
+O laboratório identifica o [OpenCode](https://opencode.ai/docs/console/harnesses/claude-code/) pelas URLs oficiais `https://opencode.ai/inference/go/anthropic` e `https://opencode.ai/inference/anthropic`. Nos dois casos usa o preset publicado e envia a credencial como `ANTHROPIC_AUTH_TOKEN` ao Claude Code. Confira se seu plano oferece esses modelos.
+
+> [!CAUTION]
+> O arquivo local contém o segredo em texto simples. O Git o ignora. Exclua-o também de pacotes manuais, backups compartilhados e capturas de tela. Para usar um gerenciador de segredos, dispense o arquivo, injete as variáveis no terminal e rode `node src/tuning.mjs init --provider api`. O arquivo local tem precedência integral sobre o terminal. A URL de uma origem nunca é combinada com a chave da outra.
+
+#### 2. Confira a ordem dos modelos
+
+Considere `A` o modelo mais poderoso da lista. A ordem é sua escolha. O laboratório não faz consultas de preço ou desempenho para classificar os modelos.
+
+| Lista | Fable | Opus | Sonnet | Haiku |
+| --- | --- | --- | --- | --- |
+| `A,B,C,D` | A | B | C | D |
+| `A,B,C` | A | A | C | C |
+| `A,B` | A | A | B | B |
+| `A` | A | A | A | A |
+
+Com três IDs, o intermediário fica fora dos quatro aliases. Em uma API genérica, o primeiro modelo lidera a análise e o modelo de Sonnet atende os subagentes. Também é possível passar a lista na inicialização, por exemplo `node src/tuning.mjs init --provider api --models "A,B,C,D"`. Substitua as letras pelos IDs reais. Escolha uma única fonte para a lista. O lançador grava o mapeamento em `.claude/settings.local.json` usando os [aliases do Claude Code](https://code.claude.com/docs/en/model-config). A URL e as credenciais ficam fora desse JSON.
+
+#### 3. Prepare o perfil e confira o resultado
+
+Com o arquivo preenchido, execute na pasta do laboratório.
+
+```bash
+node src/tuning.mjs init
+node src/tuning.mjs doctor
+```
+
+No perfil externo, o `doctor` mostra os quatro aliases. Nas próximas execuções, o lançador lê o arquivo automaticamente. Depois de editar a URL ou a lista, repita `init` e `doctor`. Se faltar a credencial, a análise para sem trocar de conta. Para voltar à assinatura, use `node src/tuning.mjs init --provider claude`. Essa escolha vale até uma nova inicialização. Enquanto o arquivo externo existir, `init` sem opções voltará a selecioná-lo.
+
+O [perfil padrão](.claude/settings-claude.json) preserva o login do Claude Code. O perfil da API genérica acrescenta `TUNING_PROVIDER=api` às opções locais. O [exemplo Go](.claude/settingsoc.json) seleciona DeepSeek para a análise inicial, GLM para Sonnet, Qwen para Opus e Kimi para subagentes. Consulte a [tabela de modelos do exemplo](article/ARTICLE.md#como-escolhemos-os-modelos-no-exemplo).
 
 Use um clone dedicado. A validação, a equipe e o workflow recusam um segundo perfil em `.claude/settings.json` na pasta do artigo. O laboratório também preserva um `settings.local.json` personalizado e recusa links para outro arquivo. Se houver conflito, use um clone novo e mantenha as configurações existentes intactas.
 
-O perfil Go aponta DeepSeek para a análise principal e para o alias Haiku, GLM para Sonnet, Qwen para Opus e Kimi para os subagentes. Para mudar o principal, use por exemplo `node src/tuning.mjs init --provider go --model glm-5.4`.
-
-Para usar o Go, carregue a chave no terminal. No Bash ou Zsh, digite:
-
-```bash
-printf 'Chave OpenCode · '
-read -rs OPENCODE_API_KEY
-printf '\n'
-export OPENCODE_API_KEY
-```
-
-No Windows, digite:
-
-```powershell
-$segredo = Read-Host 'Chave OpenCode' -AsSecureString
-$env:OPENCODE_API_KEY = [System.Net.NetworkCredential]::new('', $segredo).Password
-$segredo.Dispose()
-```
-
-Para a assinatura própria, use `claude auth status` e, se precisar, `claude auth login`. O perfil da assinatura não define os aliases externos.
-
-**Inicie o Claude pelo lançador Node.js.** Abrir apenas `claude` na pasta não injeta a rota Go, as medições, os dois revisores nem o servidor MCP do laboratório. A URL e a autenticação do Go entram somente no processo iniciado pelo lançador. Os segredos ficam fora dos JSONs publicados.
+**Inicie a análise pelo lançador Node.js.** Ele prepara as medições, os revisores e o servidor MCP de acordo com o modo escolhido.
 
 ## 3. Escolha o modo de execução
 
@@ -85,18 +139,23 @@ O [workflow salvo](.claude/workflows/tuning-review.js) chama dois agentes e reú
 
 ```bash
 node src/validate.mjs
+```
+
+**Execução opcional com modelos e consumo de cota**
+
+```bash
 node src/validate.mjs --live
 ```
 
-A primeira linha confere os executáveis, o perfil ativo, os dois presets e os testes automatizados. A segunda usa a conta selecionada e consome cota. Ela envia um cenário Linux sintético mesmo no Windows e no Mac, para testar delegação com um candidato previsível sem alterar a máquina. Exige diagnóstico pelo MCP, subagente concluído, decisão conferida e workflow com dois revisores concluídos. O verificador rejeita uma resposta que apenas diz que o trabalho foi feito.
+O primeiro comando confere os executáveis, o perfil ativo, os dois presets e os testes automatizados. O segundo usa a conta selecionada e consome cota. Ele envia um cenário Linux sintético mesmo no Windows e no Mac, para testar delegação com um candidato previsível sem alterar a máquina. Exige diagnóstico pelo MCP, subagente concluído, decisão conferida e workflow com dois revisores concluídos. O verificador rejeita uma resposta que apenas diz que o trabalho foi feito.
 
-Para conferir uma equipe recém-encerrada no Go, substitua o ID fictício abaixo pelo exibido pelo comando `teams`.
+Para conferir uma equipe recém-encerrada com a API externa, substitua o ID fictício abaixo pelo exibido pelo comando `teams`.
 
 ```bash
 node src/validate.mjs --team 20000101T130000Z-b2c3d4e5
 ```
 
-A opção `--team` usa os eventos locais do Go neste computador. Verifica a skill do sistema, os dois colegas, as mensagens de ida e volta e as ferramentas MCP. O modo de assinatura usa o histórico normal do cliente. O validador não procura dados no perfil pessoal. Se faltarem os eventos ou o formato for incompatível, a validação fica incompleta. Combine `--live --team ID` para conferir os dois fluxos em uma rodada.
+A opção `--team` usa os eventos locais do perfil externo neste computador. Verifica a skill do sistema, os dois colegas, as mensagens de ida e volta e as ferramentas MCP. O modo de assinatura usa o histórico normal do cliente. O validador não procura dados no perfil pessoal. Se faltarem os eventos ou o formato for incompatível, a validação fica incompleta. Combine `--live --team ID` para conferir os dois fluxos em uma rodada.
 
 O terminal imprime o caminho de `.runs/validacao-…/VALIDACAO.md`. Código de saída zero cobre as verificações solicitadas. Etapas omitidas aparecem no relatório. Se houver erro, confira a versão, a chave, o modelo, a cota e as políticas da organização. Mantenha as restrições de segurança.
 
@@ -105,7 +164,7 @@ O terminal imprime o caminho de `.runs/validacao-…/VALIDACAO.md`. Código de s
 | Caminho | Evidência exigida |
 | --- | --- |
 | `plan` ou `apply` assistido | O MCP entregou o diagnóstico. Quando há candidatos, `tuning-rollback` concluiu a revisão. O MCP validou a mesma decisão que o líder devolveu. |
-| `teams` com Go | O histórico da sessão contém a skill do SO, chamadas MCP concluídas, os dois colegas e mensagens nos dois sentidos. Cada colega respondeu ao líder pelo menos duas vezes. A saída por `/exit` antes da conclusão pode deixar a revisão incompleta. |
+| `teams` com API externa | O histórico da sessão contém a skill do SO, chamadas MCP concluídas, os dois colegas e mensagens nos dois sentidos. Cada colega respondeu ao líder pelo menos duas vezes. A saída por `/exit` antes da conclusão pode deixar a revisão incompleta. |
 | `workflow` | O CLI iniciou `tuning-review`, registrou dois revisores distintos com as funções esperadas e emitiu a conclusão da tarefa. |
 | `--solo` e `--local` | Esses modos dispensam os revisores. O primeiro consulta o modelo sem ferramentas. O segundo usa as regras do Node.js na própria máquina. |
 
@@ -115,4 +174,4 @@ As evidências mostram quais chamadas terminaram. Leia o conteúdo dos pareceres
 
 Nenhum comando de validação aplica parâmetros do sistema. Para alterar o host, consulte o [procedimento de aplicação, verificação e rollback](README.md). O executor usa `dontAsk` e restringe as ferramentas a cada modo. Shell, PowerShell, leitura e edição de arquivos e acesso à web estão negados ao modelo. O bypass é exclusivo do modo individual sem ferramentas. Para desligá-lo também ali, defina `TUNING_PERMISSION_MODE=dontAsk`.
 
-Ao encerrar, use `unset OPENCODE_API_KEY` no Bash ou Zsh, ou `$env:OPENCODE_API_KEY = $null` no PowerShell. Mantenha os relatórios e os históricos do cliente fora do Git.
+Se forneceu credenciais no terminal, feche essa sessão ao terminar. Mantenha os relatórios e os históricos do cliente fora do Git.

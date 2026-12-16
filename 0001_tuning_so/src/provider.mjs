@@ -1,0 +1,91 @@
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { parseEnv } from "node:util";
+import { check } from "./system.mjs";
+
+const path = join(import.meta.dirname, "..", ".claude", "provider.local.env");
+const endpoints = new Set([
+    "https://opencode.ai/inference/go/anthropic",
+    "https://opencode.ai/inference/anthropic",
+]);
+
+export const roles = ["FABLE", "OPUS", "SONNET", "HAIKU"];
+export const aliases = roles.map((r) => "ANTHROPIC_DEFAULT_" + r + "_MODEL");
+export function distribute(csv) {
+    const ids = csv?.split(",").map((s) => s.trim());
+    check(
+        ids &&
+            ids.length <= 4 &&
+            ids.every(
+                (id) =>
+                    /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$/.test(id) &&
+                    !/^(oc_sk_|sk-|sk_)/i.test(id),
+            ),
+        "Informe de 1 a 4 modelos em --models ou ANTHROPIC_MODELS, separados por vírgula.",
+    );
+    return ids.length === 4 ? ids : [ids[0], ids[0], ids.at(-1), ids.at(-1)];
+}
+export function hasProviderFile() {
+    return !!lstatSync(path, { throwIfNoEntry: false });
+}
+export function providerSource() {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return process.env;
+    check(
+        stat.isFile() &&
+            stat.nlink === 1 &&
+            stat.size <= 16384 &&
+            realpathSync(path) === path,
+        "Arquivo local de provedor inválido ou redirecionado.",
+    );
+    if (process.platform !== "win32")
+        check(
+            !(stat.mode & 0o077) && stat.uid === process.getuid(),
+            "Confira o proprietário e rode chmod 600 .claude/provider.local.env.",
+        );
+    // A URL e a credencial devem ter a mesma origem. Nunca mescle o arquivo com o terminal.
+    const data = parseEnv(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+    check(
+        Object.keys(data).every((k) =>
+            [
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_MODELS",
+            ].includes(k),
+        ),
+        "Variável desconhecida em provider.local.env.",
+    );
+    return data;
+}
+export function apiCredentials(source) {
+    const raw = source.ANTHROPIC_BASE_URL?.trim();
+    const token = source.ANTHROPIC_AUTH_TOKEN?.trim();
+    const apiKey = source.ANTHROPIC_API_KEY?.trim();
+    const key = token || apiKey;
+    check(
+        raw && key && /^[!-~]+$/.test(key),
+        "A API exige ANTHROPIC_BASE_URL e ANTHROPIC_API_KEY ou ANTHROPIC_AUTH_TOKEN.",
+    );
+    const url = URL.parse(raw);
+    check(
+        url &&
+            /^https:\/\/[^/]/i.test(raw) &&
+            !/[\s\\?#]/.test(raw) &&
+            !url.username &&
+            !url.password &&
+            !/\/v1\/messages\/*$/i.test(url.pathname),
+        "Use a URL base HTTPS sem credenciais, parâmetros, fragmentos ou /v1/messages.",
+    );
+    const base = url.href.replace(/\/+$/, "");
+    const opencode = endpoints.has(base);
+    check(
+        url.hostname !== "opencode.ai" || opencode,
+        "Confira a URL base Anthropic indicada pelo OpenCode.",
+    );
+    check(
+        opencode || !key.startsWith("oc_sk_"),
+        "Uma chave OpenCode exige uma URL oficial.",
+    );
+    return { base, key, opencode, bearer: opencode || !!token };
+}

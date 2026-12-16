@@ -41,7 +41,7 @@ const host = createHash("sha256")
     .update(hostname() + "|" + so + "|" + root)
     .digest("hex");
 const describe =
-    "node src/tuning.mjs init|audit|plan|apply|teams|workflow|session|verify ID|rollback ID [--deep] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider go|claude] [--model ID] [--performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
+    "node src/tuning.mjs init|doctor|audit|plan|apply|teams|workflow|session|verify ID|rollback ID [--deep] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
 function parse() {
     const argspec = {};
     for (const k of ["deep", "local", "quiet", "performance", "solo", "help"])
@@ -49,6 +49,7 @@ function parse() {
     for (const k of [
         "provider",
         "model",
+        "models",
         "only",
         "seconds",
         "job-mib",
@@ -78,6 +79,7 @@ function parse() {
     check(
         [
             "init",
+            "doctor",
             "audit",
             "plan",
             "apply",
@@ -105,8 +107,10 @@ function parse() {
     };
     const deep = v.deep || ["teams", "workflow"].includes(mode);
     check(
-        !(v.local || v.solo) || ["plan", "apply"].includes(mode),
-        "--local e --solo exigem plan ou apply.",
+        !(v.local || v.solo) ||
+            ["plan", "apply"].includes(mode) ||
+            (mode === "doctor" && v.local),
+        "--local exige doctor, plan ou apply. --solo exige plan ou apply.",
     );
     check(!(v.local && v.solo), "Escolha local ou solo.");
     if (v.only) {
@@ -137,6 +141,11 @@ function parse() {
         check(
             ["teams", "workflow", "apply", "plan"].includes(mode),
             "Ajustes exigem plan ou apply.",
+        );
+    if (v.models)
+        check(
+            mode === "init" && !v.model,
+            "Use --models somente em init e sem --model.",
         );
     if (v.provider || v.model)
         check(
@@ -332,12 +341,16 @@ async function main() {
         !remote || !["apply", "rollback"].includes(o.mode),
         "Sessão SSH detectada. Use audit ou plan e faça a alteração no console local.",
     );
+    if (o.mode === "doctor") {
+        const { doctor } = await import("./doctor.mjs");
+        return doctor(o);
+    }
     if (o.mode === "init") {
         const c = configure(o);
         console.log(
             join(root, ".claude", "settings.local.json"),
             c.provider,
-            c.model,
+            c.model || "modelo do cliente",
         );
         return;
     }
@@ -425,7 +438,7 @@ async function main() {
                     env = { ...process.env, ...x.env };
                 for (const k of Object.keys(env))
                     if (
-                        /OPENCODE_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY|^BASH_ENV$|^ENV$/i.test(
+                        /^OPENCODE_|^ANTHROPIC_|^CLAUDE_CODE_OAUTH_TOKEN$|^BASH_ENV$|^ENV$/i.test(
                             k,
                         )
                     )
@@ -468,7 +481,7 @@ async function main() {
                 info.review = {
                     run: id,
                     modo: o.mode,
-                    modelo: cfg?.model || "local",
+                    modelo: cfg ? cfg.model || "modelo do cliente" : "local",
                     provedor: cfg?.provider || "local",
                     candidatos: choices,
                     ...result,

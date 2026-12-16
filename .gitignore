@@ -228,3 +228,4 @@ __marimo__/
 .DS_Store
 
 **/.claude/settings.local.json.v1
+**/.claude/provider.local.env

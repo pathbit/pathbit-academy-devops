@@ -21,7 +21,7 @@
 <path d="M357 174H437"/><path d="M759 174H839"/><path d="M1002 257V315"/><path d="M843 381H763"/><path d="M844 213H801V286H198V315"/>
 <path d="M356 381H437"/></g>
 <g font-size="16" font-weight="bold" letter-spacing="1.4">
-<text x="61" y="127" fill="#55d6fd">01   /   MÁQUINA</text><text x="463" y="127" fill="#bba7ff">02   /   OPENCODE</text><text x="865" y="127" fill="#4fe7b3">03   /   MÁQUINA</text>
+<text x="61" y="127" fill="#55d6fd">01   /   MÁQUINA</text><text x="463" y="127" fill="#bba7ff">02   /   CLAUDE CODE</text><text x="865" y="127" fill="#4fe7b3">03   /   MÁQUINA</text>
 <text x="865" y="354" fill="#4fe7b3">SUCESSO</text><text x="463" y="354" fill="#f6c156">REGISTRO LOCAL</text><text x="61" y="354" fill="#55d6fd">FALHA NA APLICAÇÃO</text></g>
 <g font-size="24" font-weight="bold">
 <text x="61" y="167">Medir e filtrar</text><text x="463" y="167">Avaliar opções</text><text x="865" y="167">Aplicar e reler</text></g>

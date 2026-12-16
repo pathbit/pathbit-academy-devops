@@ -11,14 +11,14 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { parseArgs, isDeepStrictEqual } from "node:util";
 import { admin, check, so } from "./system.mjs";
-import { ask, configure, profile } from "./claude.mjs";
+import { ask, configure } from "./claude.mjs";
 
 import { teamEvidence } from "./evidence.mjs";
 const root = join(import.meta.dirname, "..");
 function exec(bin, args, opts = {}) {
     const localEnv = { ...process.env };
     for (const k of Object.keys(localEnv))
-        if (/OPENCODE_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY/i.test(k))
+        if (/^OPENCODE_|^ANTHROPIC_|^CLAUDE_CODE_OAUTH_TOKEN$/i.test(k))
             delete localEnv[k];
     const r = spawnSync(bin, args, {
         env: localEnv,
@@ -66,7 +66,6 @@ function main() {
                 " · " +
                 exec("claude", ["--version"]).trim(),
         );
-        for (const p of ["go", "claude"]) profile(p);
         const file = join(root, ".claude", "settings.local.json");
         check(
             existsSync(file),
@@ -84,7 +83,12 @@ function main() {
             ),
             "Preset não sincronizado. Confira as variáveis e rode init.",
         );
-        record("Perfis conferidos · " + cfg.provider + " · " + cfg.model);
+        record(
+            "Perfil conferido · " +
+                cfg.provider +
+                " · " +
+                (cfg.model || "modelo do cliente"),
+        );
         exec(process.execPath, ["--test", "tests/tuning.test.mjs"]);
         record("Suíte local concluída");
         if (v.team)
@@ -93,7 +97,7 @@ function main() {
             );
         else
             record(
-                "Agent Teams real não verificado nesta rodada. Use --team ID após teams no Go.",
+                "Agent Teams real não verificado nesta rodada. Use --team ID após teams com API externa.",
             );
         if (!v.live) {
             record(

@@ -19,6 +19,14 @@ import { isDeepStrictEqual } from "node:util";
 import { check, admin } from "./system.mjs";
 import { decision } from "./policy.mjs";
 
+import {
+    aliases,
+    distribute,
+    apiCredentials,
+    providerSource,
+    hasProviderFile,
+} from "./provider.mjs";
+
 export const models = [
     "deepseek-v4.1-flash",
     "glm-5.4",
@@ -27,13 +35,14 @@ export const models = [
 ];
 const root = join(import.meta.dirname, ".."),
     file = join(root, ".claude", "settings.local.json");
-const go = "https://opencode.ai/inference/go/anthropic";
+
 function previous(provider, model) {
-    check(["go", "claude"].includes(provider), "Provedor inválido");
+    check(["go", "api", "claude"].includes(provider), "Provedor inválido");
     const env = {
         CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: "1",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     };
+    if (provider === "api") env.TUNING_PROVIDER = "api";
     if (provider === "go") {
         check(models.includes(model), "Modelo Go fora da lista.");
         Object.assign(env, {
@@ -83,8 +92,16 @@ export const teamTools = [
     "TaskList",
     "TaskUpdate",
 ];
-export function config(provider = "go", model = models[0]) {
+export function config(provider = "claude", model = models[0], mapping) {
     const settings = previous(provider, model);
+    if (provider === "go")
+        settings.env.ANTHROPIC_DEFAULT_FABLE_MODEL = models[3];
+    if (provider === "api" && mapping) {
+        const list = distribute(mapping.join(","));
+        aliases.forEach((name, i) => (settings.env[name] = list[i]));
+        settings.env.ANTHROPIC_MODEL = list[0];
+        settings.env.CLAUDE_CODE_SUBAGENT_MODEL = list[2];
+    }
     settings.disableWorkflows = false;
     settings.env.CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS = "2";
     settings.permissions.allow = [
@@ -96,8 +113,8 @@ export function config(provider = "go", model = models[0]) {
     return settings;
 }
 
-export function profile(provider, model) {
-    const expected = config(provider);
+export function profile(provider, model, mapping) {
+    const expected = config(provider === "api" ? "claude" : provider);
     const path = join(
         root,
         ".claude",
@@ -109,7 +126,7 @@ export function profile(provider, model) {
             isDeepStrictEqual(JSON.parse(readFileSync(path, "utf8")), expected),
         "Preset divergente. Confira os modelos, o workflow e as permissões.",
     );
-    return config(provider, model);
+    return config(provider, model, mapping);
 }
 export function configure(o) {
     const dir = join(root, ".claude");
@@ -152,18 +169,79 @@ export function configure(o) {
             check(existing && typeof existing === "object", "Settings vazio.");
         }
     }
-    const provider =
+    const saved =
+        existing?.env?.TUNING_PROVIDER === "api"
+            ? "api"
+            : existing?.env?.ANTHROPIC_MODEL
+              ? "go"
+              : "claude";
+    const savedList =
+        saved === "api" ? aliases.map((k) => existing.env[k]) : undefined;
+    let provider =
         o.provider ||
-        process.env.TUNING_PROVIDER ||
-        (existing && !existing.env?.ANTHROPIC_MODEL ? "claude" : "go");
+        (o.mode === "init" || !existing
+            ? hasProviderFile() || o.models
+                ? "api"
+                : "claude"
+            : saved);
+    let mapping;
+    if (provider !== "claude" && o.mode !== "validate") {
+        check(["api", "go"].includes(provider), "Provedor inválido");
+        const source = providerSource();
+        const { opencode } = apiCredentials(source);
+        if (
+            provider === "api" &&
+            (o.provider || o.mode === "init" || !existing) &&
+            opencode
+        )
+            provider = "go";
+        check(
+            (provider === "go") === opencode,
+            "URL e perfil divergentes. Confira o destino e rode init --provider api.",
+        );
+        if (provider === "api") {
+            const csv =
+                o.models || source.ANTHROPIC_MODELS || source.ANTHROPIC_MODEL;
+            mapping = distribute(csv || savedList?.join(","));
+            if (o.models && source.ANTHROPIC_MODELS)
+                check(
+                    isDeepStrictEqual(
+                        mapping,
+                        distribute(source.ANTHROPIC_MODELS),
+                    ),
+                    "Use a mesma lista no arquivo e em --models ou informe apenas uma delas.",
+                );
+            if (o.mode !== "init" && saved === "api")
+                check(
+                    isDeepStrictEqual(mapping, savedList),
+                    "A lista de modelos mudou. Rode init --provider api.",
+                );
+        }
+    } else if (provider === "api") mapping = distribute(savedList?.join(","));
+    check(
+        provider !== "claude" || (!o.model && !o.models),
+        "Modelos externos exigem --provider api.",
+    );
+    check(
+        !o.models || provider === "api",
+        "O OpenCode já tem um preset de modelos.",
+    );
+    check(
+        provider !== "api" ||
+            !o.model ||
+            (o.mode !== "init" && mapping.includes(o.model)),
+        "Use --models no init. Na análise, escolha um modelo da lista.",
+    );
     const model =
-        o.model ||
-        process.env.OPENCODE_MODEL ||
-        existing?.env?.ANTHROPIC_MODEL ||
-        models[0];
-    check(provider !== "claude" || !o.model, "--model exige OpenCode Go.");
-    const settings = profile(provider, model);
-    if (["workflow", "teams", "validate"].includes(o.mode))
+        provider === "go"
+            ? o.model ||
+              (saved === "go" && existing.env.ANTHROPIC_MODEL) ||
+              models[0]
+            : provider === "api"
+              ? o.model || mapping[0]
+              : "assinatura";
+    const settings = profile(provider, model, mapping);
+    if (["workflow", "teams", "validate", "doctor"].includes(o.mode))
         check(
             !lstatSync(join(dir, "settings.json"), { throwIfNoEntry: false }),
             "Configuração de projeto adicional. Use o clone dedicado sem settings.json compartilhado.",
@@ -184,16 +262,30 @@ export function configure(o) {
             mode: 0o600,
         });
     else if (!isDeepStrictEqual(existing, settings)) {
-        const known = ["claude", "go"].some((p) =>
-            models.some(
-                (m) =>
-                    isDeepStrictEqual(existing, config(p, m)) ||
-                    isDeepStrictEqual(existing, previous(p, m)),
-            ),
-        );
+        const known =
+            ["claude", "go"].some((p) =>
+                models.some((m) => {
+                    const legacy = config(p, m);
+                    delete legacy.env.ANTHROPIC_DEFAULT_FABLE_MODEL;
+                    return [config(p, m), legacy, previous(p, m)].some((x) =>
+                        isDeepStrictEqual(existing, x),
+                    );
+                }),
+            ) ||
+            (savedList &&
+                isDeepStrictEqual(
+                    existing,
+                    config("api", undefined, savedList),
+                ));
         check(
             known,
             "Settings personalizado ou antigo. Preserve o arquivo fora do clone antes de gerar a nova versão.",
+        );
+        check(
+            o.mode === "init" ||
+                !["teams", "workflow"].includes(o.mode) ||
+                provider === saved,
+            "Troque o perfil com init antes de iniciar a sessão.",
         );
         if (o.mode === "init") {
             // Sobrescreve somente um arquivo idêntico a um dos presets deste módulo.
@@ -202,7 +294,7 @@ export function configure(o) {
     }
     return {
         provider,
-        model: provider === "go" ? model : "assinatura",
+        model,
         settings,
     };
 }
@@ -219,11 +311,14 @@ export function skills(os) {
         content("tuning-" + os)
     );
 }
-export function request(s, choices, cfg, o, folder, source = process.env) {
+export function request(s, choices, cfg, o, folder, source) {
     const { provider, model, settings } = cfg,
         team = o.mode === "teams",
         flow = o.mode === "workflow",
         solo = !!o.solo;
+    const credentials =
+        source ?? (provider === "claude" ? {} : providerSource());
+    source ??= process.env;
     const medicao = { ...s };
     delete medicao.perfis;
     delete medicao.instante;
@@ -238,17 +333,16 @@ export function request(s, choices, cfg, o, folder, source = process.env) {
         ),
     );
     Object.assign(env, settings.env);
-    if (provider === "go") {
-        const token = source.OPENCODE_API_KEY?.trim();
-        check(
-            token && !/\s/.test(token),
-            "Defina OPENCODE_API_KEY no terminal.",
-        );
-        Object.assign(env, {
-            ANTHROPIC_BASE_URL: go,
-            ANTHROPIC_AUTH_TOKEN: token,
-            CLAUDE_CONFIG_DIR: join(folder, "cli"),
-        });
+    if (provider !== "claude") {
+        const { base, key, bearer, opencode } = apiCredentials(credentials);
+        check((provider === "go") === opencode, "URL e perfil divergentes.");
+        env.ANTHROPIC_BASE_URL = base;
+        env[bearer ? "ANTHROPIC_AUTH_TOKEN" : "ANTHROPIC_API_KEY"] = key;
+        env.CLAUDE_CONFIG_DIR = join(folder, "cli");
+        if (provider === "api" && model) {
+            env.ANTHROPIC_MODEL = model;
+            env.CLAUDE_CODE_SUBAGENT_MODEL ??= model;
+        }
     }
     const system = readFileSync(join(root, "CLAUDE.md"), "utf8");
     const agents = {
@@ -271,7 +365,8 @@ export function request(s, choices, cfg, o, folder, source = process.env) {
                 env: {
                     TUNING_SAMPLE: payload,
                     ANTHROPIC_AUTH_TOKEN: "",
-                    OPENCODE_API_KEY: "",
+                    ANTHROPIC_API_KEY: "",
+                    ANTHROPIC_BASE_URL: "",
                 },
             },
         },
@@ -298,7 +393,7 @@ export function request(s, choices, cfg, o, folder, source = process.env) {
         mode,
         "--strict-mcp-config",
     ];
-    if (provider === "go") args.push("--model", model);
+    if (provider !== "claude" && model) args.push("--model", model);
     if (flow) {
         check(!solo, "Workflow exige sua ferramenta nativa.");
         args.push(
@@ -333,7 +428,7 @@ export function request(s, choices, cfg, o, folder, source = process.env) {
         );
         return { env, args };
     }
-    if (provider === "go" && solo) args.push("--bare");
+    if (provider !== "claude" && solo) args.push("--bare");
     env.CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS = "1";
     args.push(
         "-p",
@@ -386,7 +481,7 @@ export function ask(s, choices, cfg, o, folder) {
         return {
             plano: {},
             motivo:
-                cfg.provider === "go"
+                cfg.provider !== "claude"
                     ? teamEvidence(basename(folder), s.so)
                     : "revisao_interativa_sem_verificacao",
         };

@@ -251,6 +251,7 @@ test("Orçamento de jobs e memória", () => {
     assert.equal(b.env.CARGO_BUILD_JOBS, undefined);
     assert.equal(budget(linux, 1536, {}).tarefas, 2);
 });
+const goURL = "https://opencode.ai/inference/go/anthropic";
 test("Perfis OpenCode sem chave persistente", () => {
     for (const model of models) {
         const settings = config("go", model);
@@ -268,10 +269,11 @@ test("Assinatura própria não herda gateway", () => {
         ".",
         {
             ANTHROPIC_AUTH_TOKEN: "x",
-            OPENCODE_API_KEY: "x",
+            ANTHROPIC_API_KEY: "x",
             ANTHROPIC_BASE_URL: "x",
         },
     );
+    assert.equal(env.ANTHROPIC_API_KEY, undefined);
     assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined);
     assert.equal(env.ANTHROPIC_BASE_URL, undefined);
     assert.ok(!args.includes("--bare"));
@@ -280,10 +282,10 @@ test("Go · credencial só no processo", () => {
     const { env, args, input } = request(
         linux,
         {},
-        { provider: "go", model: models[0], settings: config() },
+        { provider: "go", model: models[0], settings: config("go") },
         { mode: "plan" },
         ".",
-        { OPENCODE_API_KEY: "token-de-teste" },
+        { ANTHROPIC_BASE_URL: goURL, ANTHROPIC_API_KEY: "token-de-teste" },
     );
     assert.equal(env.ANTHROPIC_AUTH_TOKEN, "token-de-teste");
     assert.ok(!JSON.stringify(args).includes("token-de-teste"));
@@ -318,10 +320,10 @@ test("Bypass somente sem ferramentas", () => {
     const { args } = request(
         mac,
         {},
-        { provider: "go", model: models[0], settings: config() },
+        { provider: "go", model: models[0], settings: config("go") },
         { mode: "plan", solo: true },
         ".",
-        { OPENCODE_API_KEY: "dummy" },
+        { ANTHROPIC_BASE_URL: goURL, ANTHROPIC_API_KEY: "dummy" },
     );
     assert.equal(args[args.indexOf("--tools") + 1], "");
     assert.ok(args.includes("bypassPermissions"));
@@ -437,7 +439,7 @@ test("Lista fechada de sysctls de memória e CPU", async () => {
 
 import { profile, workflowResult, teamTools } from "../src/claude.mjs";
 import { calls, events, checkTeam } from "../src/evidence.mjs";
-for (const p of ["go", "claude"]) {
+for (const p of ["go", "api", "claude"]) {
     test("Perfil publicado e limites de acesso · " + p, () => {
         const s = profile(p);
         assert.equal(s.disableWorkflows, false);
@@ -470,7 +472,7 @@ test("Workflow usa somente a ferramenta nativa e dados agregados", () => {
         { provider: "go", model: models[0], settings: profile("go") },
         { mode: "workflow" },
         ".",
-        { OPENCODE_API_KEY: "fake" },
+        { ANTHROPIC_BASE_URL: goURL, ANTHROPIC_API_KEY: "fake" },
     );
     assert.equal(args[args.indexOf("--tools") + 1], "Workflow");
     assert.ok(
@@ -786,7 +788,7 @@ test("Falha depois da escrita e reversão parcial permitem repetir apenas o pend
     assert.deepEqual(await restore(rows, io), []);
     assert.deepEqual(state, linux);
 });
-function fixture(t) {
+function fixture(t, overrides = {}) {
     const cwd = mkdtempSync(join(tmpdir(), "os tuning-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
     cpSync(join(import.meta.dirname, "../src"), join(cwd, "src"), {
@@ -807,8 +809,12 @@ function fixture(t) {
                 env: {
                     ...process.env,
                     TUNING_NO_REBOOT: "1",
-                    TUNING_PROVIDER: "go",
-                    OPENCODE_MODEL: "",
+                    ANTHROPIC_BASE_URL: "",
+                    ANTHROPIC_API_KEY: "",
+                    ANTHROPIC_MODEL: "",
+                    ANTHROPIC_AUTH_TOKEN: "",
+                    ANTHROPIC_MODELS: "",
+                    ...overrides,
                 },
             }),
     };
@@ -961,7 +967,7 @@ test("MCP · o lançador e o processo filho usam o mesmo contrato de medição",
         { provider: "go", model: models[0], settings: config("go") },
         { mode: "plan" },
         tmpdir(),
-        { OPENCODE_API_KEY: "synthetic" },
+        { ANTHROPIC_BASE_URL: goURL, ANTHROPIC_API_KEY: "synthetic" },
     );
     const server = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers
         .tuning;
@@ -997,4 +1003,257 @@ test("MCP · o lançador e o processo filho usam o mesmo contrato de medição",
         choices,
     );
     assert.deepEqual(JSON.parse(result.result.content[0].text).plano, choices);
+});
+
+const external = {
+    ANTHROPIC_BASE_URL: "https://gateway.example.org/anthropic/",
+    ANTHROPIC_API_KEY: "chave-ficticia-do-laboratorio",
+    ANTHROPIC_MODELS: "X,Y",
+};
+test("init usa a assinatura, mesmo com credenciais externas no terminal", (t) => {
+    const { cwd, cli } = fixture(t, external);
+    const file = join(cwd, ".claude", "settings.local.json");
+    for (const kind of ["claude", "api", "claude"]) {
+        const r =
+            kind === "api" ? cli("init", "--provider", "api") : cli("init");
+        assert.equal(r.status, 0, r.stderr);
+        assert.deepEqual(
+            JSON.parse(readFileSync(file)),
+            kind === "api"
+                ? config(kind, undefined, ["X", "X", "Y", "Y"])
+                : config(kind),
+        );
+        assert.doesNotMatch(
+            r.stdout + r.stderr + readFileSync(file, "utf8"),
+            /chave-ficticia|gateway\.example/,
+        );
+    }
+    assert.deepEqual(config(), config("claude"));
+});
+test("init reconhece o exemplo Go e permite voltar à assinatura", (t) => {
+    const { cwd, cli } = fixture(t, {
+        ...external,
+        ANTHROPIC_BASE_URL: goURL + "/",
+    });
+    const local = () =>
+        JSON.parse(readFileSync(join(cwd, ".claude", "settings.local.json")));
+    assert.equal(cli("init", "--provider", "api").status, 0);
+    assert.deepEqual(local(), profile("go"));
+    assert.equal(cli("init").status, 0);
+    assert.deepEqual(local(), profile("claude"));
+});
+test("API compatível usa a chave do provedor sem contaminar prompt, parâmetros ou MCP", () => {
+    for (const mode of ["plan", "teams", "workflow"]) {
+        const { env, args, input } = request(
+            linux,
+            {},
+            {
+                provider: "api",
+                model: "outro-modelo",
+                settings: profile("api"),
+            },
+            { mode },
+            ".",
+            external,
+        );
+        assert.equal(
+            env.ANTHROPIC_BASE_URL,
+            "https://gateway.example.org/anthropic",
+        );
+        assert.equal(env.ANTHROPIC_API_KEY, external.ANTHROPIC_API_KEY);
+        assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined);
+        assert.equal(env.ANTHROPIC_MODEL, "outro-modelo");
+        assert.equal(env.ANTHROPIC_DEFAULT_OPUS_MODEL, undefined);
+        assert.doesNotMatch(
+            JSON.stringify({ args, input }),
+            /chave-ficticia|gateway\.example/,
+        );
+        if (mode !== "workflow") {
+            const mcp = JSON.parse(args[args.indexOf("--mcp-config") + 1])
+                .mcpServers.tuning.env;
+            for (const k of [
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+            ])
+                assert.equal(mcp[k], "");
+        }
+    }
+});
+test("OpenCode usa um único token e não envia a chave a uma URL diferente no perfil Go", () => {
+    const call = (provider, url) =>
+        request(
+            linux,
+            {},
+            { provider, model: models[0], settings: config(provider) },
+            { mode: "plan" },
+            ".",
+            { ...external, ANTHROPIC_BASE_URL: url },
+        );
+    for (const [p, url] of [
+        ["go", goURL],
+        ["go", "https://opencode.ai/inference/anthropic"],
+    ]) {
+        const { env } = call(p, url);
+        assert.equal(env.ANTHROPIC_AUTH_TOKEN, external.ANTHROPIC_API_KEY);
+        assert.equal(env.ANTHROPIC_API_KEY, undefined);
+    }
+    assert.throws(() =>
+        call("go", "https://opencode.ai.example.org/inference/go/anthropic"),
+    );
+    assert.throws(() =>
+        call("go", "https://opencode.ai/inference/go/anthropic/invalid"),
+    );
+});
+test("API incompleta ou URL insegura falha antes de trocar o perfil", (t) => {
+    for (const url of [
+        "",
+        "http://example.org",
+        "https://a:b@example.org",
+        "https://example.org?q=x",
+        "https://example.org/#frag",
+        "https://example.org/v1/messages",
+        "invalida",
+    ]) {
+        const { cwd, cli } = fixture(t, {
+            ...external,
+            ANTHROPIC_BASE_URL: url,
+        });
+        const r = cli("init", "--provider", "api");
+        assert.equal(r.status, 1);
+        assert.doesNotMatch(r.stdout + r.stderr, /chave-ficticia|a:b@/);
+        assert.ok(!existsSync(join(cwd, ".claude", "settings.local.json")));
+    }
+    const { cli } = fixture(t, { ANTHROPIC_BASE_URL: goURL });
+    assert.equal(cli("init", "--provider", "api").status, 1);
+});
+
+import { aliases, distribute, apiCredentials } from "../src/provider.mjs";
+for (const [csv, expected] of [
+    ["max, pro, mid, lite", ["max", "pro", "mid", "lite"]],
+    ["max, mid, lite", ["max", "max", "lite", "lite"]],
+    ["max,lite", ["max", "max", "lite", "lite"]],
+    ["unico", ["unico", "unico", "unico", "unico"]],
+]) {
+    test("Modelos e aliases no init · " + csv, (t) => {
+        const { cwd, cli } = fixture(t, { ...external, ANTHROPIC_MODELS: "" });
+        const init = cli("init", "--provider", "api", "--models", csv);
+        assert.equal(init.status, 0, init.stderr);
+        const { env } = JSON.parse(
+            readFileSync(join(cwd, ".claude", "settings.local.json")),
+        );
+        assert.deepEqual(
+            aliases.map((k) => env[k]),
+            expected,
+        );
+        assert.equal(env.ANTHROPIC_MODEL, expected[0]);
+        assert.equal(env.CLAUDE_CODE_SUBAGENT_MODEL, expected[2]);
+        assert.equal(existsSync(join(cwd, ".runs")), false);
+    });
+}
+test("Listas inválidas, token e destinatário", () => {
+    for (const x of [
+        "",
+        ",x",
+        "x,",
+        "a,b,c,d,e",
+        "a,,b",
+        "a b",
+        "--flag",
+        "sk-teste",
+    ])
+        assert.throws(() => distribute(x));
+    assert.throws(() =>
+        apiCredentials({ ...external, ANTHROPIC_API_KEY: "oc_sk_exemplo" }),
+    );
+    const result = apiCredentials({
+        ...external,
+        ANTHROPIC_AUTH_TOKEN: "prioridade",
+    });
+    assert.equal(result.key, "prioridade");
+    assert.equal(result.bearer, true);
+});
+test("Arquivo local isolado aceita token sem chave e conserva a assinatura", (t) => {
+    const { cwd, cli } = fixture(t, external);
+    const f = join(cwd, ".claude", "provider.local.env");
+    const settings = join(cwd, ".claude", "settings.local.json");
+    writeFileSync(
+        f,
+        "ANTHROPIC_BASE_URL=https://api.example.org\nANTHROPIC_MODELS=one\n",
+        { mode: 0o600 },
+    );
+    assert.equal(cli("init").status, 1);
+    writeFileSync(
+        f,
+        readFileSync(f, "utf8") + "ANTHROPIC_AUTH_TOKEN=segredo-simulado\n",
+    );
+    const init = cli("init");
+    assert.equal(init.status, 0, init.stderr);
+    assert.doesNotMatch(
+        init.stdout + init.stderr + readFileSync(settings, "utf8"),
+        /segredo-simulado|api\.example/,
+    );
+    assert.equal(
+        JSON.parse(readFileSync(settings)).env.ANTHROPIC_DEFAULT_FABLE_MODEL,
+        "one",
+    );
+    assert.equal(cli("init", "--provider", "claude").status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(settings)), profile("claude"));
+});
+
+test("Pré-voo local só consulta versões, preserva settings e rejeita trava", (t) => {
+    const { cwd, cli } = fixture(t);
+    const copy = (f) =>
+        cpSync(join(import.meta.dirname, "..", f), join(cwd, f), {
+            recursive: true,
+        });
+    for (const name of ["CLAUDE.md", ".claude/skills", ".claude/workflows"])
+        copy(name);
+    assert.equal(cli("init").status, 0);
+    const file = join(cwd, ".claude", "settings.local.json"),
+        before = readFileSync(file);
+    const mock = join(cwd, "probe.mjs");
+    writeFileSync(
+        mock,
+        `
+        import child from "node:child_process";
+        import {syncBuiltinESMExports} from "node:module";
+        child.spawnSync=(bin,args,{env})=>{
+            if(!["git","claude"].includes(bin)||args.join(" ")!=="--version"||env.ANTHROPIC_AUTH_TOKEN||env.ANTHROPIC_API_KEY) throw Error("execução inesperada");
+            return {status:0,stdout:"2.1.339"}
+        };
+        syncBuiltinESMExports();
+        await import("./src/tuning.mjs")
+    `,
+    );
+    const doctor = () =>
+        spawnSync(process.execPath, ["probe.mjs", "doctor", "--local"], {
+            cwd,
+            encoding: "utf8",
+            env: {
+                ...process.env,
+                ANTHROPIC_AUTH_TOKEN: "synthetic",
+                ANTHROPIC_API_KEY: "synthetic",
+            },
+        });
+    const ok = doctor();
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /Nenhuma inferência/);
+    assert.deepEqual(before, readFileSync(file));
+    assert.ok(!existsSync(join(cwd, ".runs")));
+    mkdirSync(join(cwd, ".runs"));
+    writeFileSync(join(cwd, ".runs", "escrita.lock"), "teste");
+    const locked = doctor();
+    assert.equal(locked.status, 1);
+    assert.match(locked.stderr, /escrita.lock/);
+});
+test("API genérica sem modelo não inicia e o preset Go anterior pode ser migrado", (t) => {
+    const { cwd, cli } = fixture(t, { ...external, ANTHROPIC_MODELS: "" });
+    assert.equal(cli("init", "--provider", "api").status, 1);
+    const old = config("go");
+    delete old.env.ANTHROPIC_DEFAULT_FABLE_MODEL;
+    const f = join(cwd, ".claude", "settings.local.json");
+    writeFileSync(f, JSON.stringify(old));
+    assert.equal(cli("init", "--provider", "claude").status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(f)), profile("claude"));
 });
