@@ -93,13 +93,14 @@ export const teamTools = [
     "TaskList",
     "TaskUpdate",
 ];
-export function config(provider = "claude", model = models[0], mapping) {
-    const settings = previous(provider, model);
+export function config(provider = "claude", model, mapping) {
+    const settings = previous(provider === "go" ? "claude" : provider);
     if (provider === "go" || (provider === "api" && mapping)) {
-        const list = provider === "go" ? models : distribute(mapping.join(","));
-        settings.env = previous("claude").env;
-        if (provider === "api") settings.env.TUNING_PROVIDER = "api";
-        settings.env.ANTHROPIC_MODEL = provider === "go" ? model : list[0];
+        const list = mapping ? distribute(mapping.join(",")) : models;
+        if (provider === "go" && model !== undefined)
+            check(list.includes(model), "Modelo Go fora da lista.");
+        settings.env.ANTHROPIC_MODEL =
+            provider === "go" ? (model ?? list[0]) : list[0];
         aliases.forEach((name, i) => (settings.env[name] = list[i]));
         settings.env.CLAUDE_CODE_SUBAGENT_MODEL = list[2];
         if (provider === "go") {
@@ -221,7 +222,10 @@ export function configure(o) {
               ? "go"
               : "claude";
     const savedList =
-        saved === "api" ? aliases.map((k) => existing.env[k]) : undefined;
+        saved !== "claude" &&
+        aliases.every((k) => typeof existing.env[k] === "string")
+            ? aliases.map((k) => existing.env[k])
+            : undefined;
     let provider =
         o.provider ||
         (o.mode === "init" || !existing
@@ -244,49 +248,46 @@ export function configure(o) {
             (provider === "go") === opencode,
             "URL e perfil divergentes. Confira o destino e rode init --provider api.",
         );
-        if (provider === "api") {
-            const csv =
-                o.models || source.ANTHROPIC_MODELS || source.ANTHROPIC_MODEL;
-            mapping = distribute(csv || savedList?.join(","));
-            if (o.models && source.ANTHROPIC_MODELS)
-                check(
-                    isDeepStrictEqual(
-                        mapping,
-                        distribute(source.ANTHROPIC_MODELS),
-                    ),
-                    "Use a mesma lista no arquivo e em --models ou informe apenas uma delas.",
-                );
-            if (o.mode !== "init" && saved === "api")
-                check(
-                    isDeepStrictEqual(mapping, savedList),
-                    "A lista de modelos mudou. Rode init --provider api.",
-                );
-        }
-    } else if (provider === "api") mapping = distribute(savedList?.join(","));
+        const csv =
+            o.models ||
+            source.ANTHROPIC_MODELS ||
+            (opencode ? undefined : source.ANTHROPIC_MODEL);
+        const prior =
+            provider === saved && (o.mode !== "init" || !opencode)
+                ? savedList
+                : undefined;
+        const fallback = prior ?? (opencode ? models : undefined);
+        mapping = distribute(csv || fallback?.join(","));
+        if (o.models && source.ANTHROPIC_MODELS)
+            check(
+                isDeepStrictEqual(mapping, distribute(source.ANTHROPIC_MODELS)),
+                "Use a mesma lista no arquivo e em --models ou informe apenas uma delas.",
+            );
+        if (o.mode !== "init" && provider === saved && savedList)
+            check(
+                isDeepStrictEqual(mapping, savedList),
+                "A lista de modelos mudou. Rode init --provider api.",
+            );
+    } else if (provider !== "claude") {
+        mapping = savedList ?? (provider === "go" ? models : undefined);
+        check(mapping, "Perfil de API sem modelos. Rode init.");
+    }
     check(
         provider !== "claude" || (!o.model && !o.models),
         "Modelos externos exigem --provider api.",
     );
     check(
-        !o.models || provider === "api",
-        "O OpenCode já tem um preset de modelos.",
-    );
-    check(
-        provider !== "api" ||
-            !o.model ||
-            (o.mode !== "init" && mapping.includes(o.model)),
+        !o.model || (o.mode !== "init" && mapping.includes(o.model)),
         "Use --models no init. Na análise, escolha um modelo da lista.",
     );
+    const selected =
+        provider === "go" && saved === "go" && o.mode !== "init"
+            ? existing.env.ANTHROPIC_MODEL
+            : undefined;
     const model =
-        provider === "go"
-            ? o.model ||
-              (o.mode !== "init" &&
-                  saved === "go" &&
-                  existing.env.ANTHROPIC_MODEL) ||
-              models[0]
-            : provider === "api"
-              ? o.model || mapping[0]
-              : "assinatura";
+        provider === "claude"
+            ? "assinatura"
+            : o.model || selected || mapping[0];
     const settings = profile(provider, model, mapping);
     if (["workflow", "teams", "validate", "doctor"].includes(o.mode))
         check(
@@ -325,7 +326,7 @@ export function configure(o) {
             (savedList &&
                 isDeepStrictEqual(
                     existing,
-                    config("api", undefined, savedList),
+                    config(saved, existing.env.ANTHROPIC_MODEL, savedList),
                 ));
         check(
             known,

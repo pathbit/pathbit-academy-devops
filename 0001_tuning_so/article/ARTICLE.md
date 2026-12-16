@@ -321,7 +321,8 @@ O comando `node src/tuning.mjs setup` cria os arquivos que faltam e preserva os 
 
 - **Assinatura do Claude Code** — em um clone novo, siga para o passo 3. Se precisar entrar na conta, execute `claude auth login`.
 - **OpenCode Go** — execute o comando abaixo uma vez. Cole a chave quando o terminal pedir. A digitação fica oculta.
-- **Outro provedor ou token** — siga as [opções de autenticação](#api-externa-opcional) e volte ao passo 3.
+- **OpenCode com token ou outros modelos** — siga o [exemplo com Qwen e DeepSeek](#opencode-com-os-modelos-da-sua-escolha).
+- **Outra API** — consulte as [opções de autenticação](#api-externa-opcional) e volte ao passo 3.
 
 ```sh
 node src/tuning.mjs config --opencode --apikey
@@ -388,9 +389,38 @@ Os comandos abaixo funcionam no **PowerShell do Windows, Bash do Linux e Zsh do 
 
 Usamos o [OpenCode Go](https://opencode.ai/docs/console/go/) como exemplo para controlar custos. Confira o plano e a política de dados antes de usar o serviço. Se usar um token, rode `node src/tuning.mjs config --opencode --token` no passo 2.
 
-Confira o domínio exibido, cole a chave e pressione **Enter**. É normal que nenhum caractere apareça. Use **Ctrl+C** para cancelar. A chave fica fora do comando e do histórico do shell.
+#### OpenCode com os modelos da sua escolha
 
-**Exemplo com outra API compatível com Messages da Anthropic**
+Para usar Qwen e DeepSeek, termine o comando em `--token` e pressione **Enter**. Execute em um terminal interativo.
+
+```sh
+node src/tuning.mjs config --no-reboot 1 --url "https://opencode.ai/inference/go/anthropic" --models "qwen4-max,deepseek-v4.1-flash" --token
+```
+
+Aguarde a mensagem abaixo.
+
+```text
+Digite o token para opencode.ai (entrada oculta, confirme com Enter) ·
+```
+
+Cole o token sem o prefixo `Bearer` e pressione **Enter**. Nenhum caractere aparece enquanto você digita. Use **Ctrl+C** para cancelar. O comando salva o token em `ANTHROPIC_AUTH_TOKEN`, limpa `ANTHROPIC_API_KEY` e registra a lista em `ANTHROPIC_MODELS` no mesmo `.claude/provider.local.env`. Com `--apikey`, o terminal pede a chave e limpa o token.
+
+O atalho `--opencode` equivale à URL do Go. Quando você configura o provedor com `--opencode` ou com a URL oficial, omitir `--models` seleciona o preset. Informar a lista substitui o preset. Para trocar só a credencial e preservar os modelos atuais, use `node src/tuning.mjs config --token`.
+
+Após salvar, confira o arquivo e prepare o perfil.
+
+```sh
+node src/tuning.mjs env
+node src/tuning.mjs init
+node src/tuning.mjs doctor
+```
+
+Com os dois modelos do exemplo, o `doctor` deve mostrar `FABLE=qwen4-max · OPUS=qwen4-max · SONNET=deepseek-v4.1-flash · HAIKU=deepseek-v4.1-flash`. O Qwen inicia a análise e o DeepSeek atende os subagentes. Confira se sua conta oferece os modelos escolhidos.
+
+> [!CAUTION]
+> Também é possível fornecer o valor diretamente com `--token "VALOR"` ou `--apikey "VALOR"`. Nesse caso, o programa salva a credencial sem perguntar. A linha de comando pode aparecer no histórico do terminal ou na lista de processos. Prefira a entrada oculta. Para automação, use `config --from-env`.
+
+#### Exemplo com outra API compatível com Messages da Anthropic
 
 Substitua a URL e os IDs abaixo. Liste de um a quatro modelos, do mais inteligente ao menos inteligente. Escolha **uma** das duas opções de autenticação oferecidas pelo provedor. O terminal pede o valor em seguida.
 
@@ -414,7 +444,7 @@ Ao usar `--opencode` ou `--url`, informe exatamente uma opção de credencial, `
 | --- | --- |
 | Substituir a chave e limpar o token | `node src/tuning.mjs config --apikey` |
 | Substituir o token e limpar a chave | `node src/tuning.mjs config --token` |
-| Trocar os modelos de uma API genérica e manter a credencial | `node src/tuning.mjs config --models "A,B"` |
+| Trocar os modelos e manter a credencial, inclusive no OpenCode | `node src/tuning.mjs config --models "A,B"` |
 | Bloquear o reinício | `node src/tuning.mjs config --no-reboot 1` |
 | Permitir a pergunta no fim, ainda com confirmação obrigatória | `node src/tuning.mjs config --no-reboot 0` |
 | Gravar o perfil de API do ambiente sem perguntas | `node src/tuning.mjs config --from-env` |
@@ -440,9 +470,9 @@ ANTHROPIC_MODELS=
 | `ANTHROPIC_BASE_URL` | URL base HTTPS, sem credenciais, parâmetros ou `/v1/messages`. O cliente acrescenta o caminho da API. |
 | `ANTHROPIC_API_KEY` | Chave do serviço para autenticação por `x-api-key`. No exemplo OpenCode, pode informar a chave aqui. |
 | `ANTHROPIC_AUTH_TOKEN` | Token Bearer sem o prefixo `Bearer`. Se os dois campos estiverem preenchidos, o token tem prioridade. Só uma credencial é enviada. |
-| `ANTHROPIC_MODELS` | Deixe vazio no OpenCode. Para outra API, use de um a quatro IDs separados por vírgula, do mais inteligente ao menos inteligente. |
+| `ANTHROPIC_MODELS` | Use de um a quatro IDs separados por vírgula, do mais inteligente ao menos inteligente. No OpenCode, deixe vazio para usar o preset. |
 
-O laboratório identifica o [OpenCode](https://opencode.ai/docs/console/harnesses/claude-code/) pelas URLs oficiais `https://opencode.ai/inference/go/anthropic` e `https://opencode.ai/inference/anthropic`. Nos dois casos usa o preset publicado e envia a credencial como `ANTHROPIC_AUTH_TOKEN` ao Claude Code. Confira se seu plano oferece esses modelos.
+O laboratório identifica o [OpenCode](https://opencode.ai/docs/console/harnesses/claude-code/) pelas URLs oficiais `https://opencode.ai/inference/go/anthropic` e `https://opencode.ai/inference/anthropic`. Nos dois casos respeita a lista informada e envia a credencial como `ANTHROPIC_AUTH_TOKEN` ao Claude Code. Confira se seu plano oferece esses modelos.
 
 > [!CAUTION]
 > O arquivo local contém o segredo em texto simples. O Git o ignora. Exclua-o também de pacotes manuais, backups compartilhados e capturas de tela. No Windows, restrinja o acesso ao arquivo à sua conta. Evite usar echo ou sed com uma chave literal, pois ela pode ficar no histórico do terminal. A configuração de API preenchida no arquivo tem precedência integral sobre o terminal. A URL de uma origem nunca é combinada com a chave da outra.
@@ -462,7 +492,7 @@ Com três IDs, o intermediário fica fora dos quatro aliases. Por padrão, o pri
 
 ### Como escolhemos os modelos no exemplo
 
-Para o exemplo com OpenCode adotamos a seguinte ordem de preferência. O Kimi inicia a análise e o GLM atende os subagentes. Essa ordem é uma escolha do laboratório. Os ensaios históricos com o DeepSeek na liderança estão identificados no texto.
+Para o preset do OpenCode sem lista personalizada adotamos a seguinte ordem de preferência. O Kimi inicia a análise e o GLM atende os subagentes. Essa ordem é uma escolha do laboratório. Os ensaios históricos com o DeepSeek na liderança estão identificados no texto.
 
 Quanto custa convocar quatro modelos para analisar uma máquina ociosa? Podemos acabar pagando para receber quatro versões de “mantenha como está”. Por isso o cliente começa com uma triagem e permite delegação quando há uma hipótese para investigar.
 
@@ -545,7 +575,7 @@ ANTHROPIC_AUTH_TOKEN=(vazio)
 ANTHROPIC_MODELS=(vazio)
 ```
 
-A lista vazia é esperada para o OpenCode. O `doctor` mostra os quatro modelos selecionados pelo preset após o `init`. O `env` lê apenas o arquivo local e dispensa o Claude Code, a rede e o acesso às demais variáveis do terminal. Evite publicar a saída, pois ela contém parte da credencial.
+Neste exemplo, a lista vazia ativa o preset do OpenCode. Se você especificar `--models`, o `env` mostra os IDs escolhidos e o `doctor` mostra a distribuição após o `init`. O `env` lê apenas o arquivo local e dispensa o Claude Code, a rede e o acesso às demais variáveis do terminal. Evite publicar a saída, pois ela contém parte da credencial.
 
 ### O que o diagnóstico verifica
 

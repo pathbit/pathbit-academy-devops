@@ -1040,6 +1040,7 @@ test("init reconhece o exemplo Go e permite voltar à assinatura", (t) => {
     const { cwd, cli } = fixture(t, {
         ...external,
         ANTHROPIC_BASE_URL: goURL + "/",
+        ANTHROPIC_MODELS: "",
     });
     const local = () =>
         JSON.parse(readFileSync(join(cwd, ".claude", "settings.local.json")));
@@ -1304,7 +1305,11 @@ test("setup cria somente o arquivo ausente e recusa links ou opções", (t) => {
     assert.equal(readFileSync(p, "utf8"), data);
 });
 test("OpenCode ordena os aliases e começa pelo primeiro após migrar", (t) => {
-    const { cwd, cli } = fixture(t, { ...external, ANTHROPIC_BASE_URL: goURL });
+    const { cwd, cli } = fixture(t, {
+        ...external,
+        ANTHROPIC_BASE_URL: goURL,
+        ANTHROPIC_MODELS: "",
+    });
     const f = join(cwd, ".claude", "settings.local.json");
     const old = config("go", "deepseek-v4.1-flash");
     old.env.CLAUDE_CODE_SUBAGENT_MODEL = "kimi-k3.1-pro";
@@ -1601,17 +1606,17 @@ test("config importa token, detecta OpenCode e retira a chave do destino anterio
     );
     assert.equal(existsSync(join(cwd, ".runs")), false);
 });
-test("config recusa argumentos secretos, entradas ambíguas e troca de destino sem nova credencial", (t) => {
+test("config recusa credenciais repetidas, entradas ambíguas e troca de destino sem nova credencial", (t) => {
     const { cli, cwd } = fixture(t);
     const file = join(cwd, ".claude", "provider.local.env");
     const data =
         "ANTHROPIC_BASE_URL=https://example.org\nANTHROPIC_API_KEY=anterior\nANTHROPIC_MODELS=modelo\n";
     writeFileSync(file, data, { mode: 0o600 });
     for (const opts of [
-        ["--apikey=nao-imprimir"],
-        ["--apikey", "nao-imprimir"],
-        ["--token=nao-imprimir"],
-        ["--token", "nao-imprimir"],
+        ["--apikey=nao-imprimir", "--apikey"],
+        ["--apikey", "nao-imprimir", "--token"],
+        ["--token=nao-imprimir", "--token"],
+        ["--token", "nao-imprimir", "--from-env"],
         ["--apikey", "--token"],
         ["--no-reboot", "yes"],
         ["--no-reboot", "0", "--no-reboot", "1"],
@@ -1657,6 +1662,12 @@ test("config alterna --apikey e --token sem eco e conserva o destino e os modelo
         );
         assert.equal(r.status, 0, r.stderr);
         assert.ok(!(r.stdout + r.stderr).includes(value));
+        assert.match(
+            r.stderr,
+            args.includes("--token")
+                ? /Digite o token/
+                : /Digite a chave de API/,
+        );
         return { ...parseEnv(readFileSync(file, "utf8")) };
     };
     const url = "https://gateway.example.org/anthropic";
@@ -1679,6 +1690,19 @@ test("config alterna --apikey e --token sem eco e conserva o destino e os modelo
         ANTHROPIC_AUTH_TOKEN: "token$teste",
     });
     assert.deepEqual(configure("chave#teste", "--apikey"), key);
+    const custom = configure(
+        "segredo-oculto",
+        "--no-reboot",
+        "1",
+        "--url",
+        goURL,
+        "--models",
+        "qwen4-max,deepseek-v4.1-flash",
+        "--token",
+    );
+    assert.equal(custom.ANTHROPIC_AUTH_TOKEN, "segredo-oculto");
+    assert.equal(custom.ANTHROPIC_MODELS, "qwen4-max,deepseek-v4.1-flash");
+    assert.equal(custom.ANTHROPIC_API_KEY, "");
     const go = configure("teste-go", "--opencode", "--token");
     assert.equal(go.ANTHROPIC_BASE_URL, goURL);
     assert.equal(go.ANTHROPIC_API_KEY, "");
@@ -1768,4 +1792,128 @@ test("config grava o perfil e o lançador relê a credencial do arquivo a cada e
     const token = { ANTHROPIC_AUTH_TOKEN: "token-do-arquivo" };
     launch(token);
     checkLaunch(token);
+});
+
+test("config OpenCode grava o token informado e usa os modelos escolhidos do init até a execução", (t) => {
+    const { cwd, cli } = fixture(t);
+    cpSync(join(import.meta.dirname, "../CLAUDE.md"), join(cwd, "CLAUDE.md"));
+    cpSync(
+        join(import.meta.dirname, "../.claude/skills"),
+        join(cwd, ".claude/skills"),
+        { recursive: true },
+    );
+    const file = join(cwd, ".claude", "provider.local.env");
+    const env = () => parseEnv(readFileSync(file, "utf8"));
+    const settings = () =>
+        JSON.parse(readFileSync(join(cwd, ".claude", "settings.local.json")));
+    const [first, last] = ["qwen4-max", "deepseek-v4.1-flash"];
+    const list = [first, first, last, last];
+    const config = (...opts) => {
+        const r = cli("config", ...opts);
+        assert.equal(r.status, 0, r.stderr);
+        assert.doesNotMatch(
+            r.stderr + r.stdout,
+            /segredo|Digite o token|Digite a chave/,
+        );
+        assert.ok(!existsSync(join(cwd, ".env")));
+    };
+    config(
+        "--no-reboot",
+        "1",
+        "--url",
+        goURL,
+        "--models",
+        first + "," + last,
+        "--token",
+        "segredo-ficticio#xyz$",
+        "\v",
+    );
+    assert.equal(env().ANTHROPIC_AUTH_TOKEN, "segredo-ficticio#xyz$");
+    assert.equal(env().ANTHROPIC_API_KEY, "");
+    assert.equal(env().ANTHROPIC_MODELS, first + "," + last);
+    assert.equal(env().TUNING_NO_REBOOT, "1");
+    assert.equal(cli("init").status, 0);
+    assert.deepEqual(settings(), profile("go", first, list));
+    assert.doesNotMatch(JSON.stringify(settings()), /segredo/);
+    assert.equal(settings().env.CLAUDE_CODE_SUBAGENT_MODEL, last);
+    config("--token=segredo-novo");
+    assert.equal(env().ANTHROPIC_MODELS, first + "," + last);
+    const launch = spawnSync(
+        process.execPath,
+        [
+            "--input-type=module",
+            "-e",
+            `
+        import assert from "node:assert/strict";
+        import {configure, request} from "./src/claude.mjs";
+        const cfg=configure({mode:"doctor"});
+        assert.equal(cfg.model,"qwen4-max");
+        assert.deepEqual(configure({mode:"validate"}).settings,cfg.settings);
+        for(const mode of ["teams","workflow","plan","apply"]){
+            const opt={mode};
+            const {env,args}=request({so:"linux"},[],configure(opt),opt,".");
+            assert.equal(env.ANTHROPIC_AUTH_TOKEN,"segredo-novo");
+            assert.equal(env.ANTHROPIC_API_KEY,undefined);
+            assert.equal(env.CLAUDE_CODE_SUBAGENT_MODEL,"deepseek-v4.1-flash");
+            assert.equal(args[args.indexOf("--model")+1],"qwen4-max");
+        }
+        assert.equal(configure({mode:"plan",model:"deepseek-v4.1-flash"}).model,"deepseek-v4.1-flash");
+        assert.throws(()=>configure({mode:"plan",model:"kimi-k3.1-pro"}));
+    `,
+        ],
+        { cwd, encoding: "utf8" },
+    );
+    assert.equal(launch.status, 0, launch.stderr);
+    config("--models", "outro-modelo");
+    assert.equal(cli("init").status, 0);
+    assert.deepEqual(
+        aliases.map((k) => settings().env[k]),
+        Array(4).fill("outro-modelo"),
+    );
+    config("--opencode", "--apikey", "segredo-chave");
+    assert.equal(env().ANTHROPIC_API_KEY, "segredo-chave");
+    assert.equal(env().ANTHROPIC_AUTH_TOKEN, "");
+    assert.equal(env().ANTHROPIC_MODELS, "");
+    assert.equal(cli("init").status, 0);
+    assert.deepEqual(settings(), profile("go"));
+    config("--opencode", "--token", "segredo-final", "--models", "a,b,c,d");
+    assert.equal(cli("init").status, 0);
+    assert.deepEqual(
+        aliases.map((k) => settings().env[k]),
+        ["a", "b", "c", "d"],
+    );
+    config("--url", goURL, "--token", "segredo-final");
+    assert.equal(cli("init").status, 0);
+    assert.deepEqual(settings(), profile("go"));
+    assert.equal(cli("init", "--provider", "claude").status, 0);
+    assert.deepEqual(settings(), profile("claude"));
+});
+test("config importa a lista do OpenCode e mantém os arquivos se a atualização for inválida", (t) => {
+    const { cwd, cli } = fixture(t, { ...external, ANTHROPIC_BASE_URL: goURL });
+    assert.equal(cli("config", "--from-env").status, 0);
+    assert.equal(cli("init").status, 0);
+    const settings = join(cwd, ".claude", "settings.local.json"),
+        file = join(cwd, ".claude", "provider.local.env");
+    const raw = readFileSync(file, "utf8"),
+        generated = readFileSync(settings, "utf8");
+    assert.deepEqual(
+        JSON.parse(generated),
+        profile("go", "X", ["X", "X", "Y", "Y"]),
+    );
+    for (const opts of [
+        ["--opencode", "--models", "X,,Y", "--token", "segredo"],
+        ["--token", "segredo com espaço"],
+        ["--token", "segredo", "--apikey", "xyz"],
+    ]) {
+        const r = cli("config", ...opts);
+        assert.equal(r.status, 1);
+        assert.doesNotMatch(r.stdout + r.stderr, /segredo/);
+        assert.equal(readFileSync(file, "utf8"), raw);
+        assert.equal(readFileSync(settings, "utf8"), generated);
+    }
+    const custom = JSON.parse(generated);
+    custom.permissions.allow.push("Edit");
+    writeFileSync(settings, JSON.stringify(custom));
+    assert.equal(cli("init", "--provider", "claude").status, 1);
+    assert.deepEqual(JSON.parse(readFileSync(settings)), custom);
 });

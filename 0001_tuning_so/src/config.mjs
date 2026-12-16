@@ -20,13 +20,15 @@ import {
 } from "./provider.mjs";
 import { check } from "./system.mjs";
 
-const usage = `node src/tuning.mjs config --opencode (--apikey | --token)
-node src/tuning.mjs config --url URL --models "A,B,C,D" (--apikey | --token)
+const usage = `node src/tuning.mjs config --opencode [--models "A,B"] (--apikey | --token)
+node src/tuning.mjs config --url URL [--models "A,B,C,D"] (--apikey | --token)
 node src/tuning.mjs config --apikey | --token
 node src/tuning.mjs config --models "A,B" | --no-reboot 1
 node src/tuning.mjs config --from-env
 Escolha --apikey para ANTHROPIC_API_KEY ou --token para ANTHROPIC_AUTH_TOKEN.
-A credencial é lida sem eco. Não passe chaves como argumento.
+Sem valor após --token ou --apikey, o terminal pede a credencial sem exibi-la.
+Um valor na linha de comando pode ficar no histórico do terminal.
+OpenCode usa o preset quando a URL é configurada sem --models.
 Informe os modelos do mais inteligente ao menos inteligente.`;
 
 function options(args) {
@@ -35,9 +37,28 @@ function options(args) {
         flags[name] = { type: "boolean" };
     for (const name of ["url", "models", "no-reboot"])
         flags[name] = { type: "string" };
+    // parseArgs não aceita valores opcionais. Separe o segredo antes de analisar as opções.
+    // Descarte espaços de controle trazidos ao colar uma linha no terminal.
+    args = args.map((arg, i) => (i === args.length - 1 ? arg.trimEnd() : arg));
+    const normalized = [];
+    let supplied;
+    for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (arg === "" && i === args.length - 1 && supplied !== undefined)
+            continue;
+        const match = /^(--token|--apikey)(?:=(.*))?$/s.exec(arg);
+        if (!match) {
+            normalized.push(arg);
+            continue;
+        }
+        normalized.push(match[1]);
+        if (match[2] !== undefined) supplied = match[2];
+        else if (i + 1 < args.length && !args[i + 1].startsWith("--"))
+            supplied = args[++i];
+    }
     let parsed;
     try {
-        parsed = parseArgs({ args, options: flags, tokens: true });
+        parsed = parseArgs({ args: normalized, options: flags, tokens: true });
     } catch {
         throw Error(usage);
     }
@@ -57,7 +78,7 @@ function options(args) {
             (v.models === undefined || v.models.trim()),
         usage,
     );
-    return v;
+    return { ...v, supplied };
 }
 
 async function secret(token, host) {
@@ -81,8 +102,13 @@ async function secret(token, host) {
     rl.once("SIGINT", cancel);
     rl.once("close", cancel);
     try {
-        const label = token ? "Token (oculto)" : "Chave (oculta)";
-        process.stderr.write(label + " para " + host + " · ");
+        const label = token ? "Digite o token" : "Digite a chave de API";
+        process.stderr.write(
+            label +
+                " para " +
+                host +
+                " (entrada oculta, confirme com Enter) · ",
+        );
         return (await rl.question("", { signal: stop.signal })).trim();
     } catch {
         throw Error("Configuração cancelada.");
@@ -196,16 +222,15 @@ export async function updateConfig(args) {
               : v.url || current.ANTHROPIC_BASE_URL;
         const { base, opencode } = apiEndpoint(url);
         if (rotate) patch.ANTHROPIC_BASE_URL = base;
-        if (opencode) {
-            check(!v.models, "O OpenCode utiliza os modelos do preset.");
-            patch.ANTHROPIC_MODELS = "";
-        } else {
-            const list = imported
-                ? imported.ANTHROPIC_MODELS
-                : (v.models ??
-                  (v.url && base !== current.ANTHROPIC_BASE_URL
-                      ? undefined
-                      : current.ANTHROPIC_MODELS));
+        // Ao trocar só a credencial, mantenha a lista. Uma nova seleção do Go sem lista restaura o preset.
+        const reuse =
+            !v.opencode &&
+            (!v.url || (!opencode && base === current.ANTHROPIC_BASE_URL));
+        const list = imported
+            ? imported.ANTHROPIC_MODELS
+            : (v.models ?? (reuse ? current.ANTHROPIC_MODELS : undefined));
+        if (opencode && !list?.trim()) patch.ANTHROPIC_MODELS = "";
+        else {
             distribute(list);
             patch.ANTHROPIC_MODELS = list
                 .split(",")
@@ -219,7 +244,8 @@ export async function updateConfig(args) {
             const field = token ? "ANTHROPIC_AUTH_TOKEN" : "ANTHROPIC_API_KEY";
             const key = imported
                 ? imported[field]?.trim()
-                : await secret(token, new URL(base).host);
+                : v.supplied?.trim() ||
+                  (await secret(token, new URL(base).host));
             check(
                 key && /^[!-~]+$/.test(key),
                 "Credencial vazia ou inválida. Nenhum valor substituído.",
