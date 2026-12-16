@@ -170,7 +170,7 @@ export function setup() {
         console.log("Criado · .claude/settings.local.json");
     } else console.log("Preservado · .claude/settings.local.json");
     console.log(
-        "Após editar provider.local.env, rode node src/tuning.mjs init e node src/tuning.mjs doctor.",
+        "Para configurar a API sem editor, rode node src/tuning.mjs config --help. Depois, rode node src/tuning.mjs init.",
     );
 }
 export function configure(o) {

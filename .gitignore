@@ -229,3 +229,4 @@ __marimo__/
 
 **/.claude/settings.local.json.v1
 **/.claude/provider.local.env
+**/.claude/provider.local.env.*.tmp

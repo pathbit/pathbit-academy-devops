@@ -1,0 +1,205 @@
+import { randomUUID } from "node:crypto";
+import {
+    existsSync,
+    readFileSync,
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+} from "node:fs";
+import { createInterface } from "node:readline/promises";
+import { Writable } from "node:stream";
+import { parseArgs, parseEnv, isDeepStrictEqual } from "node:util";
+import { setup } from "./claude.mjs";
+import {
+    apiCredentials,
+    apiEndpoint,
+    distribute,
+    goURL,
+    localConfig,
+    providerFile,
+} from "./provider.mjs";
+import { check } from "./system.mjs";
+
+const usage = `node src/tuning.mjs config --opencode
+node src/tuning.mjs config --url URL --models "A,B,C,D" [--token]
+node src/tuning.mjs config --key | --token | --models "A,B" | --no-reboot 1
+node src/tuning.mjs config --from-env
+A credencial é lida sem eco. Não passe chaves como argumento.
+Informe os modelos do mais inteligente ao menos inteligente.`;
+
+function options(args) {
+    const flags = {};
+    for (const name of ["opencode", "key", "token", "from-env", "help"])
+        flags[name] = { type: "boolean" };
+    for (const name of ["url", "models", "no-reboot"])
+        flags[name] = { type: "string" };
+    let parsed;
+    try {
+        parsed = parseArgs({ args, options: flags, tokens: true });
+    } catch {
+        throw Error(usage);
+    }
+    const { values: v, tokens } = parsed;
+    check(
+        tokens.length === Object.keys(v).length &&
+            !(v.opencode && v.url !== undefined) &&
+            !(v.key && v.token) &&
+            (!v["from-env"] || Object.keys(v).length === 1) &&
+            (v["no-reboot"] === undefined ||
+                ["0", "1"].includes(v["no-reboot"])) &&
+            (v.url === undefined || v.url.trim()) &&
+            (v.models === undefined || v.models.trim()),
+        usage,
+    );
+    return v;
+}
+
+async function secret(token, host) {
+    check(
+        process.stdin.isTTY && process.stderr.isTTY,
+        "Use um terminal interativo ou config --from-env.",
+    );
+    const sink = new Writable({
+        write(chunk, encoding, done) {
+            done();
+        },
+    });
+    const rl = createInterface({
+        input: process.stdin,
+        output: sink,
+        terminal: true,
+        historySize: 0,
+    });
+    const stop = new AbortController();
+    const cancel = () => stop.abort();
+    rl.once("SIGINT", cancel);
+    rl.once("close", cancel);
+    try {
+        const label = token ? "Token (oculto)" : "Chave (oculta)";
+        process.stderr.write(label + " para " + host + " · ");
+        return (await rl.question("", { signal: stop.signal })).trim();
+    } catch {
+        throw Error("Configuração cancelada.");
+    } finally {
+        rl.close();
+        process.stderr.write("\n");
+    }
+}
+
+function encode(value) {
+    if (/^[a-zA-Z0-9_.,:/+=-]*$/.test(value)) return value;
+    for (const quote of ["'", '"', "`"])
+        if (!value.includes(quote)) return quote + value + quote;
+    throw Error("O valor não cabe em uma linha do arquivo local.");
+}
+
+// Mude somente as atribuições pedidas. Recuse sintaxe ambígua antes de gravar.
+function replaceFields(text, patch, expected) {
+    const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    const rows = text.slice(bom.length).split(/\r?\n/);
+    const seen = new Set();
+    for (const [i, line] of rows.entries()) {
+        if (/^\s*(?:#|$)/.test(line)) continue;
+        const m = line.match(
+            /^(\s*(?:export\s+)?([A-Z_]+)\s*=\s*)(?:'[^']*'|"[^"]*"|`[^`]*`|[^#'"`]*?)(\s*(?:#.*)?)$/,
+        );
+        check(
+            m && !seen.has(m[2]),
+            "Linha ambígua ou repetida em provider.local.env. Arquivo preservado.",
+        );
+        seen.add(m[2]);
+        if (Object.hasOwn(patch, m[2]))
+            rows[i] = m[1] + encode(patch[m[2]]) + m[3];
+    }
+    for (const [k, v] of Object.entries(patch))
+        if (!seen.has(k))
+            rows.splice(
+                rows.at(-1) === "" ? rows.length - 1 : rows.length,
+                0,
+                k + "=" + encode(v),
+            );
+    const result = rows.join(eol);
+    check(
+        Buffer.byteLength(bom + result) <= 16384 &&
+            isDeepStrictEqual({ ...parseEnv(result) }, expected),
+        "A conferência do arquivo falhou. Configuração preservada.",
+    );
+    return bom + result;
+}
+
+export async function updateConfig(args) {
+    const v = options(args);
+    if (!args.length || v.help) return console.log(usage);
+    if (!existsSync(providerFile)) setup();
+    const current = localConfig();
+    const before = readFileSync(providerFile, "utf8");
+    const patch = {};
+    const imported = v["from-env"] ? process.env : null;
+    const reboot = imported ? imported.TUNING_NO_REBOOT : v["no-reboot"];
+    if (reboot !== undefined) {
+        check(["0", "1"].includes(reboot), "TUNING_NO_REBOOT aceita 0 ou 1.");
+        patch.TUNING_NO_REBOOT = reboot;
+    }
+    if (imported || v.opencode || v.url || v.key || v.token || v.models) {
+        const url = imported
+            ? imported.ANTHROPIC_BASE_URL
+            : v.opencode
+              ? goURL
+              : v.url || current.ANTHROPIC_BASE_URL;
+        const { base, opencode } = apiEndpoint(url);
+        const rotate = !!(imported || v.opencode || v.url || v.key || v.token);
+        if (rotate) patch.ANTHROPIC_BASE_URL = base;
+        if (opencode) {
+            check(!v.models, "O OpenCode utiliza os modelos do preset.");
+            patch.ANTHROPIC_MODELS = "";
+        } else {
+            const list = imported
+                ? imported.ANTHROPIC_MODELS
+                : (v.models ??
+                  (v.url && base !== current.ANTHROPIC_BASE_URL
+                      ? undefined
+                      : current.ANTHROPIC_MODELS));
+            distribute(list);
+            patch.ANTHROPIC_MODELS = list
+                .split(",")
+                .map((x) => x.trim())
+                .join(",");
+        }
+        if (rotate) {
+            const token = imported
+                ? !!imported.ANTHROPIC_AUTH_TOKEN?.trim()
+                : !!v.token;
+            const field = token ? "ANTHROPIC_AUTH_TOKEN" : "ANTHROPIC_API_KEY";
+            const key = imported
+                ? imported[field]?.trim()
+                : await secret(token, new URL(base).host);
+            check(
+                key && /^[!-~]+$/.test(key),
+                "Credencial vazia ou inválida. Nenhum valor substituído.",
+            );
+            patch.ANTHROPIC_API_KEY = token ? "" : key;
+            patch.ANTHROPIC_AUTH_TOKEN = token ? key : "";
+        }
+        apiCredentials({ ...current, ...patch });
+    }
+    const next = replaceFields(before, patch, { ...current, ...patch });
+    const tmp = providerFile + "." + randomUUID() + ".tmp";
+    let created = false;
+    try {
+        writeFileSync(tmp, next, { flag: "wx", mode: 0o600, flush: true });
+        created = true;
+        check(
+            isDeepStrictEqual(localConfig(), current) &&
+                readFileSync(providerFile, "utf8") === before,
+            "Configuração alterada durante a edição. Tente novamente.",
+        );
+        renameSync(tmp, providerFile);
+        created = false;
+    } finally {
+        if (created) unlinkSync(tmp);
+    }
+    console.log(
+        "Configuração salva em .claude/provider.local.env. Rode node src/tuning.mjs init e node src/tuning.mjs doctor --local.",
+    );
+}

@@ -1383,11 +1383,116 @@ test("Guias separam criação, configuração, validação e inferência", () =>
         const init = guide.indexOf(
             "node src/tuning.mjs init\nnode src/tuning.mjs doctor --local\nnode src/validate.mjs",
         );
-        assert.ok(setup >= 0 && setup < keys && keys < init, f);
+        const config = guide.indexOf("node src/tuning.mjs config --opencode");
+        assert.ok(
+            setup >= 0 && setup < config && config < keys && keys < init,
+            f,
+        );
+        assert.ok(guide.slice(config, init).includes("config --from-env"), f);
         assert.ok(guide.slice(setup, init).includes("TUNING_NO_REBOOT=1"));
         assert.doesNotMatch(
             guide.slice(0, init).replaceAll("plan --local", "simulação local"),
             /node src\/(?:tuning\.mjs (plan|teams|workflow|apply)|validate\.mjs --live)/,
         );
     }
+});
+
+import { parseEnv } from "node:util";
+test("config importa as variáveis sem editor, preserva comentários, CRLF e segredos na troca de modelos", (t) => {
+    const key = "teste#local$123=seguro";
+    const { cli, cwd } = fixture(t, { ...external, ANTHROPIC_API_KEY: key });
+    const file = join(cwd, ".claude", "provider.local.env");
+    writeFileSync(
+        file,
+        "\uFEFF# minha configuração\r\nTUNING_NO_REBOOT=1 # padrão\r\nANTHROPIC_API_KEY=\r\n",
+        { mode: 0o600 },
+    );
+    const run = (...opts) => {
+        const r = cli("config", ...opts);
+        assert.doesNotMatch(r.stdout + r.stderr, /teste#local/);
+        assert.equal(r.status, 0, r.stderr);
+        const raw = readFileSync(file, "utf8");
+        assert.ok(raw.startsWith("\uFEFF# minha configuração\r\n"));
+        assert.doesNotMatch(raw, /(?<!\r)\n/);
+        assert.match(raw, /# padrão/);
+        return parseEnv(raw.slice(1));
+    };
+    const first = run("--from-env");
+    assert.equal(first.ANTHROPIC_API_KEY, key);
+    assert.equal(
+        first.ANTHROPIC_BASE_URL,
+        "https://gateway.example.org/anthropic",
+    );
+    assert.equal(first.ANTHROPIC_MODELS, "X,Y");
+    const next = run("--models", "mais, menos");
+    assert.deepEqual({ ...next }, { ...first, ANTHROPIC_MODELS: "mais,menos" });
+    const last = run("--no-reboot", "0");
+    assert.deepEqual({ ...last }, { ...next, TUNING_NO_REBOOT: "0" });
+    assert.equal(cli("init").status, 0);
+    const settings = readFileSync(
+        join(cwd, ".claude", "settings.local.json"),
+        "utf8",
+    );
+    assert.doesNotMatch(settings, /teste#local/);
+    assert.equal(
+        JSON.parse(settings).env.ANTHROPIC_DEFAULT_FABLE_MODEL,
+        "mais",
+    );
+    if (process.platform !== "win32")
+        assert.equal(statSync(file).mode & 0o077, 0);
+});
+test("config importa token, detecta OpenCode e retira a chave do destino anterior", (t) => {
+    const { cli, cwd } = fixture(t, {
+        ANTHROPIC_BASE_URL: goURL,
+        ANTHROPIC_AUTH_TOKEN: "token-ficticio",
+    });
+    const file = join(cwd, ".claude", "provider.local.env");
+    writeFileSync(
+        file,
+        "ANTHROPIC_BASE_URL=https://example.org\nANTHROPIC_API_KEY=antiga\nANTHROPIC_MODELS=X,Y\n",
+        { mode: 0o600 },
+    );
+    const r = cli("config", "--from-env");
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout + r.stderr, /token-ficticio|antiga/);
+    const env = parseEnv(readFileSync(file, "utf8"));
+    assert.equal(env.ANTHROPIC_AUTH_TOKEN, "token-ficticio");
+    assert.equal(env.ANTHROPIC_API_KEY, "");
+    assert.equal(env.ANTHROPIC_MODELS, "");
+    assert.equal(cli("init").status, 0);
+    assert.deepEqual(
+        JSON.parse(readFileSync(join(cwd, ".claude", "settings.local.json"))),
+        profile("go"),
+    );
+    assert.equal(existsSync(join(cwd, ".runs")), false);
+});
+test("config recusa argumentos secretos, entradas ambíguas e troca de destino sem nova credencial", (t) => {
+    const { cli, cwd } = fixture(t);
+    const file = join(cwd, ".claude", "provider.local.env");
+    const data =
+        "ANTHROPIC_BASE_URL=https://example.org\nANTHROPIC_API_KEY=anterior\nANTHROPIC_MODELS=modelo\n";
+    writeFileSync(file, data, { mode: 0o600 });
+    for (const opts of [
+        ["--key=nao-imprimir"],
+        ["--key", "nao-imprimir"],
+        ["--key", "--token"],
+        ["--no-reboot", "yes"],
+        ["--no-reboot", "0", "--no-reboot", "1"],
+        ["--url", "https://new.example.org", "--models", "X"],
+        ["--opencode"],
+        ["--from-env"],
+        ["--models", "a,,b"],
+        ["--url", "http://example.org"],
+    ]) {
+        const r = cli("config", ...opts);
+        assert.equal(r.status, 1);
+        assert.doesNotMatch(r.stdout + r.stderr, /nao-imprimir|anterior/);
+        assert.equal(readFileSync(file, "utf8"), data);
+    }
+    const duplicate = data + "ANTHROPIC_API_KEY=dup\n";
+    writeFileSync(file, duplicate);
+    assert.equal(cli("config", "--no-reboot", "1").status, 1);
+    assert.equal(readFileSync(file, "utf8"), duplicate);
+    linkSync(file, join(cwd, "copia-env"));
+    assert.equal(cli("config", "--no-reboot", "1").status, 1);
 });

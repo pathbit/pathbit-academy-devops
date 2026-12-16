@@ -3,11 +3,14 @@ import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { check } from "./system.mjs";
 
-const path = join(import.meta.dirname, "..", ".claude", "provider.local.env");
-const endpoints = new Set([
-    "https://opencode.ai/inference/go/anthropic",
-    "https://opencode.ai/inference/anthropic",
-]);
+export const providerFile = join(
+    import.meta.dirname,
+    "..",
+    ".claude",
+    "provider.local.env",
+);
+export const goURL = "https://opencode.ai/inference/go/anthropic";
+const endpoints = new Set([goURL, "https://opencode.ai/inference/anthropic"]);
 
 export const roles = ["FABLE", "OPUS", "SONNET", "HAIKU"];
 export const aliases = roles.map((r) => "ANTHROPIC_DEFAULT_" + r + "_MODEL");
@@ -28,14 +31,14 @@ export function distribute(csv) {
 export function hasProviderFile() {
     return providerSource() !== process.env;
 }
-function localConfig() {
-    const stat = lstatSync(path, { throwIfNoEntry: false });
+export function localConfig() {
+    const stat = lstatSync(providerFile, { throwIfNoEntry: false });
     if (!stat) return {};
     check(
         stat.isFile() &&
             stat.nlink === 1 &&
             stat.size <= 16384 &&
-            realpathSync(path) === path,
+            realpathSync(providerFile) === providerFile,
         "Arquivo local de provedor inválido ou redirecionado.",
     );
     if (process.platform !== "win32")
@@ -44,7 +47,9 @@ function localConfig() {
             "Confira o proprietário e rode chmod 600 .claude/provider.local.env.",
         );
     // A URL e a credencial devem ter a mesma origem. Nunca mescle o arquivo com o terminal.
-    const data = parseEnv(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+    const data = parseEnv(
+        readFileSync(providerFile, "utf8").replace(/^\uFEFF/, ""),
+    );
     check(
         Object.keys(data).every((k) =>
             [
@@ -78,15 +83,9 @@ export function restartBlocked() {
         return true;
     }
 }
-export function apiCredentials(source) {
-    const raw = source.ANTHROPIC_BASE_URL?.trim();
-    const token = source.ANTHROPIC_AUTH_TOKEN?.trim();
-    const apiKey = source.ANTHROPIC_API_KEY?.trim();
-    const key = token || apiKey;
-    check(
-        raw && key && /^[!-~]+$/.test(key),
-        "A API exige ANTHROPIC_BASE_URL e ANTHROPIC_API_KEY ou ANTHROPIC_AUTH_TOKEN.",
-    );
+export function apiEndpoint(value) {
+    const raw = value?.trim();
+    check(raw, "Informe ANTHROPIC_BASE_URL ou use config --url.");
     const url = URL.parse(raw);
     check(
         url &&
@@ -103,6 +102,19 @@ export function apiCredentials(source) {
         url.hostname !== "opencode.ai" || opencode,
         "Confira a URL base Anthropic indicada pelo OpenCode.",
     );
+    return { base, opencode };
+}
+
+export function apiCredentials(source) {
+    const raw = source.ANTHROPIC_BASE_URL?.trim();
+    const token = source.ANTHROPIC_AUTH_TOKEN?.trim();
+    const apiKey = source.ANTHROPIC_API_KEY?.trim();
+    const key = token || apiKey;
+    check(
+        raw && key && /^[!-~]+$/.test(key),
+        "A API exige ANTHROPIC_BASE_URL e ANTHROPIC_API_KEY ou ANTHROPIC_AUTH_TOKEN.",
+    );
+    const { base, opencode } = apiEndpoint(raw);
     check(
         opencode || !key.startsWith("oc_sk_"),
         "Uma chave OpenCode exige uma URL oficial.",
