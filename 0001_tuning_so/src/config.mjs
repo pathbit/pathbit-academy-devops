@@ -220,7 +220,7 @@ export async function updateConfig(args) {
             : v.opencode
               ? goURL
               : v.url || current.ANTHROPIC_BASE_URL;
-        const { base, opencode } = apiEndpoint(url);
+        const { base, opencode, host } = apiEndpoint(url);
         if (rotate) patch.ANTHROPIC_BASE_URL = base;
         // Ao trocar só a credencial, mantenha a lista. Uma nova seleção do Go sem lista restaura o preset.
         const reuse =
@@ -244,8 +244,7 @@ export async function updateConfig(args) {
             const field = token ? "ANTHROPIC_AUTH_TOKEN" : "ANTHROPIC_API_KEY";
             const key = imported
                 ? imported[field]?.trim()
-                : v.supplied?.trim() ||
-                  (await secret(token, new URL(base).host));
+                : v.supplied?.trim() || (await secret(token, host));
             check(
                 key && /^[!-~]+$/.test(key),
                 "Credencial vazia ou inválida. Nenhum valor substituído.",

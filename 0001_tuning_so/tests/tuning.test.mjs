@@ -1662,13 +1662,16 @@ test("config alterna --apikey e --token sem eco e conserva o destino e os modelo
         );
         assert.equal(r.status, 0, r.stderr);
         assert.ok(!(r.stdout + r.stderr).includes(value));
-        assert.match(
-            r.stderr,
-            args.includes("--token")
-                ? /Digite o token/
-                : /Digite a chave de API/,
+        const saved = { ...parseEnv(readFileSync(file, "utf8")) };
+        const label = args.includes("--token")
+            ? "Digite o token"
+            : "Digite a chave de API";
+        const host = new URL(saved.ANTHROPIC_BASE_URL).host;
+        assert.equal(
+            r.stderr.trim(),
+            label + " para " + host + " (entrada oculta, confirme com Enter) ·",
         );
-        return { ...parseEnv(readFileSync(file, "utf8")) };
+        return saved;
     };
     const url = "https://gateway.example.org/anthropic";
     const key = configure(
@@ -1690,6 +1693,19 @@ test("config alterna --apikey e --token sem eco e conserva o destino e os modelo
         ANTHROPIC_AUTH_TOKEN: "token$teste",
     });
     assert.deepEqual(configure("chave#teste", "--apikey"), key);
+    const next = configure(
+        "outro-token",
+        "--url",
+        "https://api.exemplo.org:8443/v2/anthropic",
+        "--models",
+        "X",
+        "--token",
+    );
+    assert.equal(
+        next.ANTHROPIC_BASE_URL,
+        "https://api.exemplo.org:8443/v2/anthropic",
+    );
+    assert.deepEqual(configure("outro-token", "--token"), next);
     const custom = configure(
         "segredo-oculto",
         "--no-reboot",

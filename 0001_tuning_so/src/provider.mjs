@@ -102,7 +102,7 @@ export function apiEndpoint(value) {
         url.hostname !== "opencode.ai" || opencode,
         "Confira a URL base Anthropic indicada pelo OpenCode.",
     );
-    return { base, opencode };
+    return { base, opencode, host: url.host };
 }
 
 export function apiCredentials(source) {

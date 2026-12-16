@@ -115,7 +115,7 @@ Para usar Qwen e DeepSeek, termine o comando em `--token` e pressione **Enter**.
 node src/tuning.mjs config --no-reboot 1 --url "https://opencode.ai/inference/go/anthropic" --models "qwen4-max,deepseek-v4.1-flash" --token
 ```
 
-Aguarde a mensagem abaixo.
+Antes de colar o token, confira o domínio exibido. O programa extrai o domínio e a porta, quando houver, da URL informada. Ao trocar apenas a credencial, ele usa a URL salva em `.claude/provider.local.env`. Para o exemplo acima, a mensagem será a seguinte.
 
 ```text
 Digite o token para opencode.ai (entrada oculta, confirme com Enter) ·
@@ -152,6 +152,10 @@ node src/tuning.mjs config --url "https://gateway.example.org/anthropic" --model
 
 ```sh
 node src/tuning.mjs config --url "https://gateway.example.org/anthropic" --models "A,B,C,D" --token
+```
+
+```text
+Digite o token para gateway.example.org (entrada oculta, confirme com Enter) ·
 ```
 
 Ao usar `--opencode` ou `--url`, informe exatamente uma opção de credencial, `--apikey` ou `--token`. Se você passar as duas ou omitir ambas, o comando encerra sem alterar o arquivo. Ao informar uma URL, o comando pede uma nova credencial.
