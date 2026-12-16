@@ -134,6 +134,46 @@ function replaceFields(text, patch, expected) {
     return bom + result;
 }
 
+function masked(value) {
+    const secret = value?.trim();
+    if (!secret) return "(vazio)";
+    if (secret.length <= 10 || !/^[!-~]+$/.test(secret)) return "********";
+    return secret.slice(0, 10) + "********";
+}
+
+export function showConfig() {
+    check(
+        existsSync(providerFile),
+        "Crie o arquivo local com node src/tuning.mjs setup.",
+    );
+    const data = localConfig();
+    const reboot = data.TUNING_NO_REBOOT ?? "1";
+    check(["0", "1"].includes(reboot), "TUNING_NO_REBOOT aceita 0 ou 1.");
+    const url = data.ANTHROPIC_BASE_URL?.trim();
+    const models = data.ANTHROPIC_MODELS?.trim();
+    if (url) apiEndpoint(url);
+    if (models) distribute(models);
+    const publicValue = (value) => {
+        if (!value) return "(vazio)";
+        const credentials = [data.ANTHROPIC_API_KEY, data.ANTHROPIC_AUTH_TOKEN];
+        return credentials.some(
+            (key) => key?.trim() && value.includes(key.trim()),
+        )
+            ? "(oculto)"
+            : value;
+    };
+    console.log(
+        [
+            ".claude/provider.local.env",
+            "TUNING_NO_REBOOT=" + reboot,
+            "ANTHROPIC_BASE_URL=" + publicValue(url),
+            "ANTHROPIC_API_KEY=" + masked(data.ANTHROPIC_API_KEY),
+            "ANTHROPIC_AUTH_TOKEN=" + masked(data.ANTHROPIC_AUTH_TOKEN),
+            "ANTHROPIC_MODELS=" + publicValue(models),
+        ].join("\n"),
+    );
+}
+
 export async function updateConfig(args) {
     const v = options(args);
     if (!args.length || v.help) return console.log(usage);
@@ -206,6 +246,6 @@ export async function updateConfig(args) {
         if (created) unlinkSync(tmp);
     }
     console.log(
-        "Configuração salva em .claude/provider.local.env. Rode node src/tuning.mjs init e node src/tuning.mjs doctor --local.",
+        "Configuração salva em .claude/provider.local.env. Rode node src/tuning.mjs init e node src/tuning.mjs doctor.",
     );
 }

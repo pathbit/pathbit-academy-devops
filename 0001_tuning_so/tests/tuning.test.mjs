@@ -1375,32 +1375,161 @@ test("O arquivo de setup bloqueia reinício e permite definir API antes do init"
     );
 });
 
-test("Guias separam criação, configuração, validação e inferência", () => {
+test("Guias distinguem preparação, simulação, aplicação e validação", () => {
     for (const f of ["README.md", "article/ARTICLE.md", "CLAUDE-CODE.md"]) {
         const guide = readFileSync(join(import.meta.dirname, "..", f), "utf8");
-        const setup = guide.indexOf("node src/tuning.mjs setup");
-        const keys = guide.indexOf("ANTHROPIC_API_KEY=");
-        const init = guide.indexOf(
-            "node src/tuning.mjs init\nnode src/tuning.mjs doctor --local\nnode src/validate.mjs",
+        const steps = guide.slice(
+            guide.indexOf("### 1. "),
+            guide.indexOf("## Referência e opções avançadas"),
         );
-        const config = guide.indexOf(
-            "node src/tuning.mjs config --opencode --apikey",
-        );
-        assert.ok(
-            setup >= 0 && setup < config && config < keys && keys < init,
-            f,
-        );
-        for (const option of ["--apikey", "--token", "--from-env"])
-            assert.ok(
-                guide.slice(config, init).includes("config " + option),
-                f,
+        let index = -1;
+        for (const command of [
+            "setup",
+            "config --opencode --apikey",
+            "env",
+            "init",
+            "doctor",
+            "plan --deep --seconds 30",
+            "apply --deep --seconds 30",
+            "validate 20000101T120000Z-a1b2c3d4",
+        ]) {
+            const next = steps.indexOf(
+                "\nnode src/tuning.mjs " + command + "\n",
             );
-        assert.ok(guide.slice(setup, init).includes("TUNING_NO_REBOOT=1"));
-        assert.doesNotMatch(
-            guide.slice(0, init).replaceAll("plan --local", "simulação local"),
-            /node src\/(?:tuning\.mjs (plan|teams|workflow|apply)|validate\.mjs --live)/,
-        );
+            assert.ok(next > index, f + " · " + command);
+            index = next;
+        }
+        assert.doesNotMatch(steps, /node src\/validate\.mjs|doctor --local/);
+        assert.ok(steps.includes("TUNING_NO_REBOOT=1"));
+        for (const option of ["--apikey", "--token", "--from-env"])
+            assert.ok(guide.includes("config " + option), f);
+        assert.ok(guide.includes("ANTHROPIC_API_KEY=abcdefghij********"), f);
     }
+});
+
+test("env mostra somente o arquivo do projeto e mascara cada segredo separadamente", (t) => {
+    const { cwd, cli } = fixture(t, {
+        ...external,
+        ANTHROPIC_AUTH_TOKEN: "token-externo",
+        OUTRA_CHAVE: "outro-segredo",
+    });
+    const file = join(cwd, ".claude", "provider.local.env");
+    assert.equal(cli("env").status, 1);
+    assert.ok(!existsSync(file));
+    assert.equal(cli("setup").status, 0);
+    const blank = cli("env");
+    assert.equal(blank.status, 0);
+    assert.match(blank.stdout, /ANTHROPIC_API_KEY=\(vazio\)/);
+    assert.doesNotMatch(
+        blank.stdout,
+        /token-externo|chave-ficticia|outro-segredo|gateway/,
+    );
+    const data = [
+        "TUNING_NO_REBOOT=0",
+        "ANTHROPIC_API_KEY=abcdefghij-ocultar-chave",
+        "ANTHROPIC_AUTH_TOKEN=1234567890-ocultar-token",
+        "ANTHROPIC_BASE_URL=https://example.org/api",
+        "ANTHROPIC_MODELS=A,B",
+        "# comentario-privado",
+    ].join("\r\n");
+    writeFileSync(file, data);
+    const r = cli("env");
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.trim().split(/\r?\n/), [
+        ".claude/provider.local.env",
+        "TUNING_NO_REBOOT=0",
+        "ANTHROPIC_BASE_URL=https://example.org/api",
+        "ANTHROPIC_API_KEY=abcdefghij********",
+        "ANTHROPIC_AUTH_TOKEN=1234567890********",
+        "ANTHROPIC_MODELS=A,B",
+    ]);
+    assert.equal(r.stderr, "");
+    assert.equal(readFileSync(file, "utf8"), data);
+    assert.ok(!existsSync(join(cwd, ".runs")));
+    assert.equal(cli("env", "--deep").status, 1);
+    assert.equal(cli("env", "--show").status, 1);
+});
+test("env protege credenciais curtas, valores inválidos e redirecionamento", (t) => {
+    const { cwd, cli } = fixture(t);
+    const file = join(cwd, ".claude", "provider.local.env");
+    writeFileSync(
+        file,
+        "ANTHROPIC_API_KEY=abcdefghij\nANTHROPIC_AUTH_TOKEN=curta\n",
+        { mode: 0o600 },
+    );
+    const r = cli("env");
+    assert.equal(r.status, 0);
+    assert.doesNotMatch(r.stdout + r.stderr, /curta|abcdefghij/);
+    assert.match(r.stdout, /TUNING_NO_REBOOT=1/);
+    for (const line of [
+        "ANTHROPIC_BASE_URL=https://example.org/?key=nao-exibir",
+        "ANTHROPIC_MODELS=nao-exibir,\x1b",
+        "OUTRA=nao-exibir",
+    ]) {
+        writeFileSync(file, line);
+        const invalid = cli("env");
+        assert.equal(invalid.status, 1);
+        assert.doesNotMatch(invalid.stdout + invalid.stderr, /nao-exibir/);
+    }
+    writeFileSync(file, "ANTHROPIC_API_KEY=nao-exibir");
+    linkSync(file, join(cwd, "copia-env"));
+    assert.equal(cli("env").status, 1);
+});
+
+test("validate compara com o apply, registra divergências e preserva a máquina", (t) => {
+    const m = simulatedHost(t);
+    const applied = m.apply(),
+        id = runId(applied);
+    assert.ok(applied.stdout.includes("node src/tuning.mjs validate " + id));
+    const report = (r) => m.read(".runs/" + runId(r) + "/RELATORIO.md");
+    const original = report(applied);
+    const valid = m.cli("validate", id);
+    assert.equal(valid.status, 0, valid.stdout + valid.stderr);
+    assert.ok(report(valid).includes("Aplicação original · " + id));
+    assert.ok(
+        report(valid).includes(
+            "| energia | " +
+                balanced +
+                " | " +
+                fast +
+                " | " +
+                fast +
+                " | Confirmado |",
+        ),
+    );
+    assert.ok(report(valid).includes("rollback " + id));
+    assert.equal(m.state(), fast);
+    m.write("mock.json", JSON.stringify(win));
+    const drift = m.cli("validate", id);
+    assert.equal(drift.status, 1);
+    assert.match(report(drift), /Divergente/);
+    assert.equal(m.state(), balanced);
+    assert.equal(report(applied), original);
+    assert.equal(m.cli("validate").status, 1);
+    assert.equal(m.cli("validate", "../outro").status, 1);
+    assert.ok(!existsSync(join(m.cwd, "unexpected")));
+});
+test("validate distingue plano vazio, diário parcial e execução alheia", (t) => {
+    const m = simulatedHost(t);
+    const id = runId(m.apply()),
+        dir = ".runs/" + id + "/";
+    const doc = JSON.parse(m.read(dir + "rollback.json"));
+    const before = JSON.parse(m.read(dir + "antes.json")),
+        review = JSON.parse(m.read(dir + "plano.json"));
+    m.write(
+        dir + "rollback.json",
+        JSON.stringify(journal(id, doc.host, before, review, {})),
+    );
+    const pending = m.cli("validate", id);
+    assert.equal(pending.status, 1);
+    assert.match(pending.stdout, /pendentes sem registro 1/);
+    assert.equal(m.state(), fast);
+    const empty = runId(m.apply()),
+        checked = m.cli("validate", empty);
+    assert.equal(checked.status, 0, checked.stdout);
+    assert.match(checked.stdout, /Nada a validar/);
+    assert.equal(m.cli("validate", runId(m.cli("audit"))).status, 1);
+    assert.equal(m.state(), fast);
 });
 
 import { parseEnv } from "node:util";

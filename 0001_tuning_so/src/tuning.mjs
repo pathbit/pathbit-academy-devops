@@ -42,7 +42,7 @@ const host = createHash("sha256")
     .update(hostname() + "|" + so + "|" + root)
     .digest("hex");
 const describe =
-    "node src/tuning.mjs setup|config|configure|init|doctor|audit|plan|apply|teams|workflow|session|verify ID|rollback ID [--deep] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
+    "node src/tuning.mjs setup|config|configure|env|init|doctor|audit|plan|apply|teams|workflow|session|validate ID|rollback ID [--deep] [--local | --solo] [--only ID] [--seconds N] [--job-mib N] [--provider claude|api] [--models A,B,C,D] [--model ID] [--performance] [--maps N] [--swappiness N] [--quiet] [--nofile N]";
 function parse() {
     const argspec = {};
     for (const k of ["deep", "local", "quiet", "performance", "solo", "help"])
@@ -76,10 +76,12 @@ function parse() {
         console.log(describe);
         process.exit(0);
     }
-    const [mode = "audit", run] = p;
+    const [command = "audit", run] = p;
+    const mode = command === "verify" ? "validate" : command;
     check(
         [
             "setup",
+            "env",
             "init",
             "doctor",
             "audit",
@@ -88,21 +90,21 @@ function parse() {
             "teams",
             "workflow",
             "session",
-            "verify",
+            "validate",
             "rollback",
         ].includes(mode),
         describe,
     );
     check(
-        ["verify", "rollback"].includes(mode)
+        ["validate", "rollback"].includes(mode)
             ? p.length === 2 && tag.test(run)
             : p.length <= 1,
         "Confira o ID de execução.",
     );
-    if (mode === "setup")
+    if (mode === "setup" || mode === "env")
         check(
             tokens.every((t) => t.kind !== "option"),
-            "setup não recebe opções.",
+            mode + " não recebe opções.",
         );
     const num = (k, min, max, ok = true) => {
         if (v[k] === undefined) return;
@@ -212,14 +214,42 @@ function load(run) {
             throw Error("Histórico incompleto ou ilegível.");
         }
     }
-    return validateJournal(
+    const before = read("antes");
+    const review = read("plano");
+    const rows = validateJournal(
         read("rollback"),
         run,
         host,
         so,
-        read("antes"),
-        read("plano"),
+        before,
+        review,
     );
+    return { rows, total: Object.keys(review.plano).length };
+}
+
+function validateTargets(rows, total, current) {
+    const pending = total - Object.keys(rows).length;
+    let confirmed = 0;
+    const lines = [];
+    for (const [name, item] of Object.entries(rows)) {
+        let result = "Divergente";
+        try {
+            context(current, name, item);
+            if (current[name] === item.alvo) {
+                result = "Confirmado";
+                confirmed++;
+            }
+        } catch (err) {
+            result = "Contexto inválido · " + err.message;
+        }
+        lines.push(
+            `| ${name} | ${item.antes} | ${item.alvo} | ${current[name] ?? "—"} | ${result} |`,
+        );
+    }
+    const summary = total
+        ? `Confirmados ${confirmed} de ${total} · divergentes ou inválidos ${lines.length - confirmed} · pendentes sem registro ${pending}`
+        : "Nenhum ajuste selecionado na aplicação. Nada a validar.";
+    return { ok: confirmed === total, summary, lines };
 }
 function report(o, id, info) {
     const { before: b, after: a, plan, review, state, session } = info;
@@ -228,9 +258,29 @@ function report(o, id, info) {
         "",
         `**${o.mode}** · ${state}`,
         "",
-        "| Indicador | Antes | Alvo | Depois |",
-        "|---|---:|---:|---:|",
     ];
+    if (info.validation) {
+        const { summary, lines } = info.validation;
+        out.push(
+            "## Validação do tuning",
+            "",
+            "Aplicação original · " + o.run,
+            "",
+            summary,
+            "",
+            ...(lines.length
+                ? [
+                      "| Ajuste | Antes do tuning | Alvo | Atual | Resultado |",
+                      "|---|---:|---:|---:|---|",
+                      ...lines,
+                      "",
+                  ]
+                : []),
+            "## Medições durante a validação",
+            "",
+        );
+    }
+    out.push("| Indicador | Antes | Alvo | Depois |", "|---|---:|---:|---:|");
     const show = (x) => (x === null || x === undefined ? "—" : x);
     for (const k of [...new Set([...Object.keys(b), ...Object.keys(a)])].sort())
         if (!["perfis", "instante", "so"].includes(k))
@@ -322,13 +372,18 @@ function report(o, id, info) {
         out.push(
             "Saia com exit. Processos iniciados no shell mantêm o ambiente até encerrar.",
         );
-    else if (o.run || (o.mode === "apply" && Object.keys(plan).length)) {
+    else if (o.run && !Object.keys(plan).length)
+        out.push(
+            "Execução original · " + o.run,
+            "Nenhum item disponível para reversão nesta conferência.",
+        );
+    else if ((o.run || o.mode === "apply") && Object.keys(plan).length) {
         const ref = o.run || id;
         if (!o.run)
             out.push(
                 "Confira os parâmetros registrados. O rollback preserva valores diferentes do original e do alvo.",
                 "",
-                "    node src/tuning.mjs verify " + ref,
+                "    node src/tuning.mjs validate " + ref,
             );
         else out.push("Execução original · " + ref);
         out.push("", "    node src/tuning.mjs rollback " + ref);
@@ -353,6 +408,10 @@ async function main() {
         "Sessão SSH detectada. Use audit ou plan e faça a alteração no console local.",
     );
     if (o.mode === "setup") return setup();
+    if (o.mode === "env") {
+        const { showConfig } = await import("./config.mjs");
+        return showConfig();
+    }
     if (o.mode === "doctor") {
         const { doctor } = await import("./doctor.mjs");
         return doctor(o);
@@ -363,6 +422,9 @@ async function main() {
             join(root, ".claude", "settings.local.json"),
             c.provider,
             c.model || "modelo do cliente",
+        );
+        console.log(
+            "Perfil preparado. Confira o ambiente com node src/tuning.mjs doctor.",
         );
         return;
     }
@@ -472,7 +534,9 @@ async function main() {
                     "Sessão terminou com erro.",
                 );
             } else if (o.run) {
-                rows = load(o.run);
+                const history = load(o.run);
+                rows = history.rows;
+                if (o.mode === "validate") info.total = history.total;
                 for (const [k, v] of Object.entries(rows))
                     info.plan[k] = o.mode === "rollback" ? v.antes : v.alvo;
                 if (o.mode === "rollback") {
@@ -504,25 +568,32 @@ async function main() {
             }
             const after = (info.after = await sample(o.seconds));
             save("depois", after);
-            for (const [k, item] of Object.entries(rows)) {
-                context(after, k, item);
-                check(
-                    after[k] === info.plan[k],
-                    "Valor diferente do alvo · " + k,
-                );
-            }
+            if (o.mode === "validate") {
+                info.validation = validateTargets(rows, info.total, after);
+                if (!info.validation.ok) process.exitCode = 1;
+            } else
+                for (const [k, item] of Object.entries(rows)) {
+                    context(after, k, item);
+                    check(
+                        after[k] === info.plan[k],
+                        "Valor diferente do alvo · " + k,
+                    );
+                }
             if (locked) guard();
             info.state =
                 {
                     workflow: "Workflow concluído, sem escrita no SO",
                     teams: "Revisão interativa, sem escrita no SO",
                     plan: "Simulação sem escrita no SO",
+                    validate: info.validation?.ok
+                        ? "Validação concluída"
+                        : "Validação com pendências",
                     session: "Sessão encerrada",
                 }[o.mode] || "Concluída";
             if (o.mode === "apply" && !Object.keys(info.plan).length)
                 info.state += " sem alterações";
             write(log, report(o, id, info));
-            ok = true;
+            ok = info.validation?.ok ?? true;
         } catch (err) {
             info.state = "Falha · " + err.message;
             if (o.mode === "apply" && locked && saved) {
@@ -546,6 +617,11 @@ async function main() {
             process.exitCode = 1;
         }
         console.log(info.state, log);
+        if (ok && o.mode === "apply" && Object.keys(rows).length)
+            console.log(
+                "Confira os ajustes com node src/tuning.mjs validate " + id,
+            );
+        if (info.validation) console.log(info.validation.summary);
         const eligible = () =>
             canRestart({
                 ok,

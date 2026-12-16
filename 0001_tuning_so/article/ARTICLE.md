@@ -286,6 +286,9 @@ Ficam fora da automação a limpeza de disco, a exclusão de documentos, o encer
 
 ## Show-Me-The-Code
 
+> [!IMPORTANT]
+> **O comando que aplica o tuning é `apply`.** Se já configurou o projeto, comece pela [simulação](#4-simule-os-ajustes), confira a proposta e siga para [aplicar o tuning](#5-aplique-o-tuning). Use [`validate`](#6-confira-o-resultado) depois para verificar os valores e gerar um novo relatório.
+
 [Guia de terminal para o Claude Code](../CLAUDE-CODE.md) · [Perfil da assinatura](../.claude/settings-claude.json) · [API externa opcional](#api-externa-opcional)
 
 ### 1. Clone o projeto e crie os arquivos locais
@@ -314,23 +317,76 @@ node src/tuning.mjs setup
 
 O comando `node src/tuning.mjs setup` cria os arquivos que faltam e preserva os existentes. Você pode repeti-lo no Windows, Linux e macOS. Em um clone novo, ele prepara `.claude/settings.local.json` com os padrões da assinatura e um [arquivo de configuração](../.claude/provider.env.example) editável em `.claude/provider.local.env`. No Linux e no macOS, os novos arquivos têm permissão `600`.
 
-### 2. Configure a conta e o reinício
+### 2. Escolha como usar o Claude Code
 
-**Vai usar a sua assinatura do Claude Code?** Em um clone novo, o `setup` já deixa a conta pronta para essa opção. Se ainda não fez login, use `claude auth login`. Pule a seção de API e siga para a validação. Se já configurou uma API neste clone, use `node src/tuning.mjs init --provider claude` no lugar do `init` simples.
-
-O valor padrão `TUNING_NO_REBOOT=1` bloqueia tanto a pergunta quanto o reinício pelo laboratório. Vale também quando o campo está ausente.
-
-#### API externa opcional
-
-Os comandos abaixo funcionam no **PowerShell do Windows, Bash do Linux e Zsh do macOS**. Os comandos `config` e `configure` são equivalentes. Ambos atualizam `.claude/provider.local.env` na pasta do artigo. Depois, rode `init` para preparar o perfil do Claude Code. A cada execução com API, o lançador relê a credencial desse arquivo. Você pode fechar o terminal e continuar em outra sessão sem exportar a chave ou o token.
-
-**Exemplo com [OpenCode Go](https://opencode.ai/docs/console/go/)**
-
-Usamos esse serviço como exemplo para controlar o custo das consultas. Confira o plano e a política de dados antes de enviar informações da máquina. Para configurar a URL e selecionar automaticamente os modelos do OpenCode Go, execute uma vez por clone.
+- **Assinatura do Claude Code** — em um clone novo, siga para o passo 3. Se precisar entrar na conta, execute `claude auth login`.
+- **OpenCode Go** — execute o comando abaixo uma vez. Cole a chave quando o terminal pedir. A digitação fica oculta.
+- **Outro provedor ou token** — siga as [opções de autenticação](#api-externa-opcional) e volte ao passo 3.
 
 ```sh
 node src/tuning.mjs config --opencode --apikey
 ```
+
+O `config` grava a credencial em texto simples no arquivo privado `.claude/provider.local.env`, ignorado pelo Git. O padrão `TUNING_NO_REBOOT=1` mantém o reinício bloqueado.
+
+**Opcional.** Para conferir o arquivo salvo, execute o comando abaixo. Ele mostra só as cinco variáveis do projeto. Se a chave e o token estiverem preenchidos, cada um exibe os dez primeiros caracteres e uma máscara. Credenciais de até dez caracteres ficam totalmente ocultas.
+
+```sh
+node src/tuning.mjs env
+```
+
+### 3. Prepare o perfil e confira o ambiente
+
+Na pasta `0001_tuning_so`, execute uma linha por vez. Se alguma falhar, corrija a pendência antes de continuar.
+
+```sh
+node src/tuning.mjs init
+node src/tuning.mjs doctor
+```
+
+O `init` prepara o perfil do Claude Code e o `doctor` confere o ambiente. Procure `Pronto para simular com plan`. Até aqui, nenhum modelo foi chamado e nenhum parâmetro do sistema mudou.
+
+### 4. Simule os ajustes
+
+Com a carga de trabalho que você quer melhorar em execução, rode a simulação. Esta é a primeira etapa que pode consumir cota de IA.
+
+```sh
+node src/tuning.mjs plan --deep --seconds 30
+```
+
+Abra o `RELATORIO.md` indicado no terminal. Confira os candidatos, os alvos e o motivo da decisão. O `plan` mede a máquina e registra a proposta sem aplicar ajustes. Se não houver um ajuste justificável, pare aqui.
+
+### 5. Aplique o tuning
+
+**Esta etapa pode alterar o sistema operacional.** Use o console local como usuário comum. No Linux e macOS, se o ajuste exigir privilégios, execute `sudo -v` antes da aplicação. No Windows, use o PowerShell comum. Mantenha o Claude Code sem elevação.
+
+```sh
+node src/tuning.mjs apply --deep --seconds 30
+```
+
+O `apply` coleta os indicadores novamente, consulta o Claude Code e só grava ajustes elegíveis. A decisão pode mudar desde o `plan`. O executor relê cada valor e salva o antes, o alvo, o depois e as instruções de rollback em `.runs/ID/RELATORIO.md`.
+
+### 6. Confira o resultado
+
+Se aparecer `Concluída sem alterações`, abra o relatório para entender por que a máquina foi preservada. Se houve ajustes, **copie o comando de validação impresso pelo `apply`**. O exemplo usa um ID fictício.
+
+```sh
+node src/tuning.mjs validate 20000101T120000Z-a1b2c3d4
+```
+
+O `validate` compara os valores atuais com os alvos do `apply` sem chamar a IA ou mudar o sistema. O novo `RELATORIO.md` identifica a aplicação original, os valores confirmados, as divergências e as pendências. Uma divergência ou pendência devolve código de erro. Repita a carga de trabalho para medir o ganho de desempenho.
+
+Para desfazer, execute `node src/tuning.mjs rollback 20000101T120000Z-a1b2c3d4` com o **ID original do `apply`**. Guarde a pasta `.runs` e use o mesmo clone na mesma máquina.
+
+## Referência e opções avançadas
+
+As próximas seções detalham alternativas ao roteiro acima. Use apenas as que se aplicam ao seu caso.
+
+### API externa opcional
+
+Os comandos abaixo funcionam no **PowerShell do Windows, Bash do Linux e Zsh do macOS**. Os comandos `config` e `configure` são equivalentes. Ambos atualizam `.claude/provider.local.env` na pasta do artigo. Depois, rode `init` para preparar o perfil do Claude Code. A cada execução com API, o lançador relê a credencial desse arquivo. Você pode fechar o terminal e continuar em outra sessão sem exportar a chave ou o token.
+
+Usamos o [OpenCode Go](https://opencode.ai/docs/console/go/) como exemplo para controlar custos. Confira o plano e a política de dados antes de usar o serviço. Se usar um token, rode `node src/tuning.mjs config --opencode --token` no passo 2.
 
 Confira o domínio exibido, cole a chave e pressione **Enter**. É normal que nenhum caractere apareça. Use **Ctrl+C** para cancelar. A chave fica fora do comando e do histórico do shell.
 
@@ -352,7 +408,7 @@ node src/tuning.mjs config --url "https://gateway.example.org/anthropic" --model
 
 Ao usar `--opencode` ou `--url`, informe exatamente uma opção de credencial, `--apikey` ou `--token`. Se você passar as duas ou omitir ambas, o comando encerra sem alterar o arquivo. Ao informar uma URL, o comando pede uma nova credencial.
 
-#### Como atualizar só o que mudou
+### Como atualizar só o que mudou
 
 | O que você quer fazer | Comando |
 | --- | --- |
@@ -366,7 +422,7 @@ Ao usar `--opencode` ou `--url`, informe exatamente uma opção de credencial, `
 
 Para automatizar, injete no ambiente do processo `ANTHROPIC_BASE_URL` e uma das credenciais abaixo. Inclua `ANTHROPIC_MODELS` para provedores sem preset. O `config --from-env` grava esse conjunto no arquivo e só altera `TUNING_NO_REBOOT` se a variável estiver definida. Para manter a credencial apenas no ambiente, pule o `config`, deixe os campos de API do arquivo vazios e use `init --provider api` na validação.
 
-#### O que fica no arquivo local
+### O que fica no arquivo local
 
 Exemplo do OpenCode Go com a chave omitida. O comando já preenche esses campos.
 
@@ -391,7 +447,7 @@ O laboratório identifica o [OpenCode](https://opencode.ai/docs/console/harnesse
 > [!CAUTION]
 > O arquivo local contém o segredo em texto simples. O Git o ignora. Exclua-o também de pacotes manuais, backups compartilhados e capturas de tela. No Windows, restrinja o acesso ao arquivo à sua conta. Evite usar echo ou sed com uma chave literal, pois ela pode ficar no histórico do terminal. A configuração de API preenchida no arquivo tem precedência integral sobre o terminal. A URL de uma origem nunca é combinada com a chave da outra.
 
-#### Confira a ordem dos modelos
+### Confira a ordem dos modelos
 
 **Liste os modelos do mais inteligente ao menos inteligente para a sua tarefa.** O primeiro assume Fable, seguido por Opus, Sonnet e Haiku. O executor respeita a ordem informada. Não usa preço, ordem alfabética ou testes remotos para reclassificar os modelos.
 
@@ -404,7 +460,7 @@ O laboratório identifica o [OpenCode](https://opencode.ai/docs/console/harnesse
 
 Com três IDs, o intermediário fica fora dos quatro aliases. Por padrão, o primeiro modelo lidera a análise e o modelo de Sonnet atende os subagentes. O lançador grava o mapeamento em `.claude/settings.local.json` usando os [aliases do Claude Code](https://code.claude.com/docs/en/model-config). A URL e as credenciais ficam fora desse JSON.
 
-#### Como escolhemos os modelos no exemplo
+### Como escolhemos os modelos no exemplo
 
 Para o exemplo com OpenCode adotamos a seguinte ordem de preferência. O Kimi inicia a análise e o GLM atende os subagentes. Essa ordem é uma escolha do laboratório. Os ensaios históricos com o DeepSeek na liderança estão identificados no texto.
 
@@ -476,36 +532,30 @@ O lançador reconhece o endereço do Go e carrega o [exemplo de configuração](
 
 O [preset da assinatura](../.claude/settings-claude.json) usa as mesmas permissões, sem aliases de modelos externos. O `init` alterna entre presets conhecidos. Quando reconhece o arquivo original da primeira edição, guarda uma cópia em `settings.local.json.v1`.
 
-### 3. Inicialize e valide o projeto
+### Como conferir a configuração salva
 
-**Depois de escolher a assinatura ou configurar a API**, rode estes comandos na pasta `0001_tuning_so`. O bloco é o mesmo no PowerShell, Bash e Zsh.
+Exemplo de saída de `node src/tuning.mjs env` com uma chave fictícia do OpenCode Go.
 
-```bash
-node src/tuning.mjs init
-node src/tuning.mjs doctor --local
-node src/validate.mjs
+```text
+.claude/provider.local.env
+TUNING_NO_REBOOT=1
+ANTHROPIC_BASE_URL=https://opencode.ai/inference/go/anthropic
+ANTHROPIC_API_KEY=abcdefghij********
+ANTHROPIC_AUTH_TOKEN=(vazio)
+ANTHROPIC_MODELS=(vazio)
 ```
 
-O `init` gera o perfil do Claude Code com as opções escolhidas. O `doctor --local` verifica a estrutura e mostra a política de reinício. O validador executa a suíte. Procure `TUNING_NO_REBOOT=1 · reinício bloqueado`, `Suíte local concluída` e o caminho de `VALIDACAO.md`. A mensagem `API não consultada` é esperada.
+A lista vazia é esperada para o OpenCode. O `doctor` mostra os quatro modelos selecionados pelo preset após o `init`. O `env` lê apenas o arquivo local e dispensa o Claude Code, a rede e o acesso às demais variáveis do terminal. Evite publicar a saída, pois ela contém parte da credencial.
 
-Se você usa um gerenciador de segredos no terminal em vez do arquivo, substitua a primeira linha por `node src/tuning.mjs init --provider api`. Para enviar a lista diretamente, use `node src/tuning.mjs init --provider api --models "A,B,C,D"` com os IDs reais em ordem decrescente de inteligência. Escolha uma única fonte para a lista.
-
-**Antes de fazer o tuning, rode o diagnóstico do projeto.**
-
-```bash
-node src/tuning.mjs doctor
-```
+### O que o diagnóstico verifica
 
 O `doctor` verifica o sistema, Node.js, Git, Claude Code, permissões do perfil, skills, MCP, workflow, diretório de relatórios e trava de escrita. No clone Git, também confere se as configurações privadas estão ignoradas. Com a assinatura, consulta `claude auth status --json` e não imprime seus dados pessoais. Com API, verifica a URL, a presença da credencial e o mapa de modelos. Uma pendência devolve código diferente de zero. Corrija o item indicado e repita o comando.
 
-A mensagem `Pronto para simular com plan` confirma a preparação local. A validade da credencial no servidor, o saldo e o acesso efetivo aos modelos só podem ser confirmados durante uma chamada real. Se você quer apenas medir a máquina, use `doctor --local` para dispensar a conferência da conta.
-
-> [!NOTE]
-> **Até aqui nenhuma solicitação de inferência foi enviada.** `setup`, `config`, `init`, `doctor`, `validate.mjs` sem `--live`, `audit` e `plan --local` funcionam sem chamar modelos. `plan` e `apply` com IA, `teams`, `workflow` e `validate.mjs --live` podem consumir cota.
+A validade da credencial no servidor, o saldo e o acesso efetivo aos modelos só podem ser confirmados durante uma chamada real. Se você quer apenas medir a máquina, use `doctor --local` para dispensar a conferência da conta.
 
 No perfil externo, o `doctor` mostra os quatro aliases. Nas próximas execuções, o lançador lê o arquivo automaticamente. Depois de trocar a URL, a credencial ou a lista de modelos, repita `init` e `doctor`. Se faltar a credencial, a análise para sem trocar de conta. Para voltar à assinatura, use `node src/tuning.mjs init --provider claude`. Essa escolha vale até uma nova inicialização. Enquanto houver campos de API preenchidos no arquivo externo, `init` sem opções voltará a selecioná-lo.
 
-#### Faça uma medição de controle
+### Medição de controle opcional
 
 Para fazer a primeira medição, continue na mesma pasta. O comando é igual nos três sistemas.
 
@@ -526,13 +576,7 @@ node src/tuning.mjs plan --deep --local --seconds 15
 
 Essas duas chamadas dispensam a inferência. Servem para conferir o coletor e o plano antes de transmitir qualquer indicador.
 
-### 4. Um comando, três especialidades e um executor Node.js
-
-**Execute a primeira análise com IA quando estiver pronto.** Para obter uma recomendação sem aplicar ajustes, execute na pasta do laboratório.
-
-```bash
-node src/tuning.mjs plan --deep --seconds 15
-```
+### Como o executor escolhe a especialidade do sistema
 
 Para experimentar outro modelo em uma única análise, use `--model` com um ID do mapeamento. No exemplo OpenCode, `node src/tuning.mjs plan --deep --model glm-5.4` seleciona o GLM para essa rodada.
 
@@ -597,7 +641,9 @@ O [script salvo no projeto](../.claude/workflows/tuning-review.js) recebe as mé
 
 O [runtime de workflows](https://code.claude.com/docs/en/workflows) do Claude Code usa um formato próprio de script `.js`. Os executores Node.js continuam em `.mjs`. O verificador exige que o CLI reconheça o comando, registre a tarefa local, conclua dois agentes distintos com os rótulos esperados e confirme a conclusão pelo mesmo ID. Um resultado textual isolado falha nessa verificação.
 
-#### Como validar a instalação
+#### Testes opcionais da instalação
+
+O script `src/validate.mjs` testa o projeto e gera `VALIDACAO.md`. A conferência da máquina está no [passo 6](#6-confira-o-resultado).
 
 ```bash
 node src/validate.mjs
@@ -621,11 +667,9 @@ node src/tuning.mjs plan --deep --solo
 
 O cliente recebe os dados diretamente, sem MCP ou delegação, com até três turnos principais. O perfil de API externa em modo individual usa `--bare`. Na versão testada esse parâmetro retirou a ferramenta necessária para a delegação. Por isso o fluxo padrão com revisores não o utiliza.
 
-### 5. Execute o tuning até o relatório final
+### Alternativas ao modo profundo
 
-`apply` mede novamente e solicita uma decisão para o estado atual. Ele não reproduz cegamente um plano antigo. Se já conhece o ambiente, pode ir direto ao `apply` com a conta ou API configurada. A configuração é criada automaticamente quando ausente. Use o lançador para manter as credenciais e as ferramentas do perfil escolhido.
-
-Execute **apenas o bloco do seu sistema**. Para a primeira experiência, prefira o perfil padrão. Se já tem a medição inicial, vá ao passo 5.1 para o tuning profundo. Faça o teste com `--performance` em uma rodada separada.
+Os exemplos abaixo mostram o perfil básico e ajustes isolados. Execute somente o bloco que deseja avaliar no seu sistema. Se já aplicou o tuning no passo 5, siga para a leitura do relatório.
 
 **Linux**
 
@@ -666,7 +710,7 @@ Para experimentar o plano Alto Desempenho, se já existir, use `node src/tuning.
 
 Os sistemas podem exigir autenticação própria para uma operação privilegiada. O agente não pergunta qual comando executar. Se a política bloquear a alteração, investigue o motivo registrado em vez de ampliar o acesso do processo inteiro.
 
-### 5.1. Execute o modo profundo
+### Como isolar uma hipótese no modo profundo
 
 Comece com `plan` no ambiente real da carga. Troque por `apply` na rodada de aplicação. Por padrão, os dois comandos consultam o Claude Code. O `--deep` introduz os candidatos de kernel e memória e usa janelas de dez segundos quando a duração é omitida. O `--only` filtra a lista antes da consulta. Um filtro nunca força uma ação inelegível.
 
@@ -720,7 +764,7 @@ node src/tuning.mjs apply --local --deep --only compressao --seconds 30
 
 `--local` desliga a consulta ao modelo e seleciona **todos os candidatos elegíveis após os filtros**. As verificações, a leitura posterior, o diário e o rollback continuam ativos. Use `--only` para conter o escopo. O executor volta a medir em cada chamada. Para restaurar um ajuste privilegiado, use o mesmo nível de autorização com `rollback ID`. O componente que chama o Claude recusa execução elevada.
 
-### 5.2. Experimente uma sessão com CPU e memória ajustadas
+### Experimente uma sessão com CPU e memória ajustadas
 
 Você pode fazer este teste independentemente de `apply` e sem credencial de API. Abra o terminal no projeto que pretende compilar.
 
@@ -755,7 +799,7 @@ Repita com `--quiet` para avaliar a responsividade. Em Unix, se a medição apon
 
 A sessão herda o diretório de trabalho e abre um shell sem o perfil interativo habitual. O arquivo `sessao.json` registra os valores definidos. Fechar o shell preserva a configuração do terminal de origem. Processos que continuarem rodando em segundo plano mantêm os valores que receberam até terminarem.
 
-### 6. Leia o antes e o depois
+### Como ler o antes e o depois
 
 Uma execução de aplicação que chegou à gravação produz esta estrutura. Os identificadores usam UTC e um sufixo aleatório. Todos os IDs deste guia são fictícios.
 
@@ -784,14 +828,14 @@ O que importa primeiro no relatório? Veja um exemplo didático de uma aplicaç�
 
 Podemos afirmar que o perfil mudou. Ainda falta saber se o build terminou mais rápido. Se a compilação continuar levando cinco minutos e a ventoinha ficar ligada o tempo todo, qual seria a justificativa para manter o perfil novo?
 
-Guarde o ID de `apply`. Cada `verify` e cada `rollback` produzem outro relatório para preservar o histórico.
+Guarde o ID de `apply`. Cada `validate` e cada `rollback` produzem outro relatório para preservar o histórico.
 
 > [!TIP]
 > **Como compartilhar resultados sem expor a máquina**
 >
 > Copie apenas os indicadores relevantes para uma tabela e identifique os ambientes como Máquina A e Máquina B. Revise caminhos, nomes de usuário, nomes de host, URLs e IDs de execução antes de publicar. Mantenha `.runs/`, `.claude/settings.local.json`, credenciais e transcrições do terminal no computador de origem.
 
-### 7. Reinicie somente se fizer sentido
+### Reinicie somente se fizer sentido
 
 **O padrão é manter a máquina ligada.** A omissão de `TUNING_NO_REBOOT` equivale a `1`. Para permitir a pergunta final, execute `node src/tuning.mjs config --no-reboot 0` para gravar `TUNING_NO_REBOOT=0` em `.claude/provider.local.env` antes de executar `apply`. O valor `1` no terminal ou no arquivo sempre prevalece. Valores inválidos mantêm o bloqueio. Confira a política efetiva com `node src/tuning.mjs doctor --local`. O valor `0` nunca confirma o reinício automaticamente.
 
@@ -807,16 +851,16 @@ Para uma execução em lote, defina `TUNING_NO_REBOOT=1` no ambiente. Isso tamb�
 
 Os ajustes propostos entram em vigor durante a execução. O reinício é opcional. A alteração de swappiness é temporária e pode desaparecer no próximo boot. Políticas de domínio e serviços de energia também podem restaurar outros valores. **Reiniciar não confirma o resultado.** Confira o que persistiu.
 
-### 8. Verifique e faça o rollback sem a API
+### Verifique e faça o rollback sem a API
 
-Se usou uma API externa, abra um terminal sem as credenciais. Volte ao mesmo clone e substitua o ID de exemplo pelo que aparece no relatório da aplicação. Execute `verify` para conferir. Use `rollback` somente se decidir desfazer.
+Se usou uma API externa, abra um terminal sem as credenciais. Volte ao mesmo clone e substitua o ID de exemplo pelo que aparece no relatório da aplicação. Execute `validate` para conferir. Use `rollback` somente se decidir desfazer.
 
 **Linux e macOS**
 
 ```bash
 cd "$HOME/devops/os-tuning/0001_tuning_so"
 ID=20000101T120000Z-a1b2c3d4
-./tuning.sh verify "$ID"
+./tuning.sh validate "$ID"
 ```
 
 ```bash
@@ -830,7 +874,7 @@ sudo -v
 ```powershell
 Set-Location "$HOME\devops\os-tuning\0001_tuning_so"
 $execucao = '20000101T120000Z-a1b2c3d4'
-node src/tuning.mjs verify $execucao
+node src/tuning.mjs validate $execucao
 ```
 
 ```powershell
@@ -870,7 +914,7 @@ No ensaio com a API opcional, selecionamos cada modelo com `--model`. Na primeir
 ```powershell
 # Use o ID que o seu apply imprimiu.
 $idDaRodada = '20000101T120000Z-a1b2c3d4'
-node src/tuning.mjs verify $idDaRodada
+node src/tuning.mjs validate $idDaRodada
 powercfg /getactivescheme
 node src/tuning.mjs rollback $idDaRodada
 powercfg /getactivescheme
