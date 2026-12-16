@@ -20,7 +20,7 @@ Neste laboratório, o Claude Code analisa uma medição da máquina. O modelo po
 2. O que foi alterado e o que o sistema operacional efetivamente aceitou?
 3. Como voltar ao valor anterior naquela máquina, inclusive se a API estiver fora do ar?
 
-[Executar o laboratório](../README.md) · [Ir para o Show-Me-The-Code](#show-me-the-code) · [Consultar o código](../src/tuning.mjs)
+[Executar o laboratório](../README.md) · [Clonar e validar no Linux, macOS ou Windows](#show-me-the-code) · [Consultar o código](../src/tuning.mjs)
 
 ---
 
@@ -288,38 +288,43 @@ Ficam fora da automação a limpeza de disco, a exclusão de documentos, o encer
 
 [Guia de terminal para o Claude Code](../CLAUDE-CODE.md) · [Perfil Go](../.claude/settingsoc.json) · [Perfil Claude](../.claude/settings-claude.json)
 
-Vamos sair da teoria. O clone fica em `~/devops/os-tuning` e o diretório de trabalho é `0001_tuning_so`. Cada computador guarda a própria configuração e o seu histórico. Se já tem o repositório, entre no diretório do artigo e pule o clone.
+### 1. Clone o projeto e valide a instalação
 
-### 1. Clone o projeto e faça uma medição de controle
+**Escolha o bloco do seu sistema.** Execute os comandos em um terminal de usuário comum. Eles criam o clone, preparam o perfil do OpenCode Go e validam a instalação local. Essa etapa dispensa chave de API e preserva as configurações do sistema operacional.
 
-Copie a URL de clone HTTPS ou SSH do projeto no seu servidor Git e substitua `URL_DO_REPOSITORIO` no bloco do seu sistema. Evite incluir credenciais na URL. Se você baixou o ZIP, extraia o conteúdo em `~/devops/os-tuning` e comece pelo comando que entra em `0001_tuning_so`.
+Se já clonou o projeto ou extraiu o ZIP em `~/devops/os-tuning`, comece pelo comando que entra em `0001_tuning_so`. Para usar sua assinatura do Claude, substitua `--provider go` por `--provider claude`.
 
-**Linux e macOS**
+**Linux e macOS · Bash ou Zsh**
 
 ```bash
 mkdir -p "$HOME/devops"
-git clone -- "URL_DO_REPOSITORIO" "$HOME/devops/os-tuning"
+git clone https://github.com/pathbit/pathbit-academy-devops.git "$HOME/devops/os-tuning"
 cd "$HOME/devops/os-tuning/0001_tuning_so"
-node --version
-git --version
-claude --version
-chmod u+x tuning.sh
-./tuning.sh audit --seconds 15 --job-mib 1536
+node src/tuning.mjs init --provider go
+node src/validate.mjs
 ```
 
 **Windows · PowerShell**
 
 ```powershell
 New-Item -ItemType Directory -Force -Path "$HOME\devops" | Out-Null
-git clone -- "URL_DO_REPOSITORIO" "$HOME\devops\os-tuning"
+git clone https://github.com/pathbit/pathbit-academy-devops.git "$HOME\devops\os-tuning"
 Set-Location "$HOME\devops\os-tuning\0001_tuning_so"
-node --version
-git --version
-claude --version
+node src/tuning.mjs init --provider go
+node src/validate.mjs
+```
+
+**Como saber se funcionou?** O `init` cria `.claude/settings.local.json` na pasta do laboratório. Procure `Suíte local concluída` e o caminho de `VALIDACAO.md` no terminal. A mensagem `API não consultada` é esperada. Para testar a integração com o provedor, configure a credencial antes de executar `node src/validate.mjs --live`. Essa opção consome cota.
+
+#### Faça uma medição de controle
+
+Para fazer a primeira medição, continue na mesma pasta. O comando é igual nos três sistemas.
+
+```bash
 node src/tuning.mjs audit --seconds 15 --job-mib 1536
 ```
 
-Se a política local restringir scripts PowerShell, o mesmo programa pode ser chamado com `node src/tuning.mjs audit --seconds 15`. Preserve a política da máquina. Em um clone criado pelo próprio usuário, não há motivo para executar `chown -R` nem `chmod 777`.
+Se o PowerShell restringir scripts, mantenha a política local e use o comando `node` acima. O Git já preserva a permissão de execução de `tuning.sh` em sistemas compatíveis. Se extraiu o ZIP no Linux ou macOS e precisar executar o script, use `chmod u+x tuning.sh` na pasta do laboratório.
 
 O terminal imprime um identificador e o caminho do relatório. O argumento `--seconds 15` pede duas janelas de pelo menos 15 segundos, uma antes e outra depois. O tempo total inclui as coletas. Sem esse argumento, o programa faz duas leituras curtas. A sonda calcula 64 vezes o hash de um bloco de 1 MiB em cada passagem, repetindo cinco vezes. Não cria um arquivo no disco para medir a vazão.
 
@@ -339,7 +344,7 @@ Quanto custa convocar quatro modelos para analisar uma máquina ociosa? Podemos 
 
 Os aliases identificam rotas. Cadastrar quatro modelos não dispara quatro consultas por execução. A quantidade depende da meta, das ferramentas, das revisões e das tentativas do cliente.
 
-Em qualquer sistema, rode na pasta do artigo.
+Em uma instalação nova, `init --provider go` já seleciona o DeepSeek. Se quiser selecionar esse modelo explicitamente, rode o comando abaixo na pasta do laboratório. Se preferir a assinatura do Claude, pule para [a configuração da assinatura](#opção-2-sua-assinatura-do-claude-code).
 
 ```bash
 node src/tuning.mjs init --provider go --model deepseek-v4.1-flash

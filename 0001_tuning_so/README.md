@@ -29,32 +29,39 @@ git --version
 claude --version
 ```
 
-Copie a URL de clone HTTPS ou SSH do projeto no seu servidor Git e substitua `URL_DO_REPOSITORIO` no bloco do seu sistema. Evite incluir credenciais na URL. Se você baixou o ZIP, extraia o conteúdo em `~/devops/os-tuning` e comece pelo comando que entra em `0001_tuning_so`.
+**Escolha o bloco do seu sistema.** Execute os comandos em um terminal de usuário comum. Eles criam o clone, preparam o perfil do OpenCode Go e validam a instalação local. Essa etapa dispensa chave de API e preserva as configurações do sistema operacional.
 
-**Linux e macOS**
+Se já clonou o projeto ou extraiu o ZIP em `~/devops/os-tuning`, comece pelo comando que entra em `0001_tuning_so`. Para usar sua assinatura do Claude, substitua `--provider go` por `--provider claude`.
+
+**Linux e macOS · Bash ou Zsh**
 
 ```bash
 mkdir -p "$HOME/devops"
-git clone -- "URL_DO_REPOSITORIO" "$HOME/devops/os-tuning"
+git clone https://github.com/pathbit/pathbit-academy-devops.git "$HOME/devops/os-tuning"
 cd "$HOME/devops/os-tuning/0001_tuning_so"
+node src/tuning.mjs init --provider go
+node src/validate.mjs
 ```
 
 **Windows · PowerShell**
 
 ```powershell
 New-Item -ItemType Directory -Force -Path "$HOME\devops" | Out-Null
-git clone -- "URL_DO_REPOSITORIO" "$HOME\devops\os-tuning"
+git clone https://github.com/pathbit/pathbit-academy-devops.git "$HOME\devops\os-tuning"
 Set-Location "$HOME\devops\os-tuning\0001_tuning_so"
+node src/tuning.mjs init --provider go
+node src/validate.mjs
 ```
 
-**A partir daqui, o comando Node.js é igual nos três sistemas.** Se o PowerShell restringir scripts, mantenha essa política e use diretamente os comandos `node`.
+**Como saber se funcionou?** O `init` cria `.claude/settings.local.json` na pasta do laboratório. Procure `Suíte local concluída` e o caminho de `VALIDACAO.md` no terminal. A mensagem `API não consultada` é esperada. Para testar a integração com o provedor, configure a credencial antes de executar `node src/validate.mjs --live`. Essa opção consome cota.
+
+Para fazer a primeira medição, continue na mesma pasta. O comando é igual nos três sistemas.
 
 ```bash
-node src/tuning.mjs audit
-node src/tuning.mjs init --provider go
+node src/tuning.mjs audit --seconds 15 --job-mib 1536
 ```
 
-O `init` gera `.claude/settings.local.json` neste módulo. O perfil Go usa `deepseek-v4.1-flash` como principal e Haiku, `glm-5.4` como Sonnet, `qwen4-max` como Opus e `kimi-k3.1-pro` para subagentes. Para escolher outro principal em uma rodada, acrescente `--model glm-5.4`. O cadastro dos aliases não dispara quatro consultas.
+O perfil Go usa `deepseek-v4.1-flash` como principal e Haiku, `glm-5.4` como Sonnet, `qwen4-max` como Opus e `kimi-k3.1-pro` para subagentes. Para escolher outro principal em uma rodada, acrescente `--model glm-5.4`. O cadastro dos aliases não dispara quatro consultas.
 
 Para o Go, use um gerenciador de segredos ou informe a chave no terminal. Se preferir a assinatura Claude, execute `claude auth status`, faça `claude auth login` se necessário, selecione `node src/tuning.mjs init --provider claude` e pule a leitura da chave.
 

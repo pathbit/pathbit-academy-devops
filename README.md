@@ -21,15 +21,38 @@ Uma sonda de CPU apontou 5,5% a mais de vazão sem que a configuração mudasse.
 Instale [Node.js 24 ou superior](https://nodejs.org/en/download), [Git](https://git-scm.com/downloads/) e [Claude Code CLI](https://code.claude.com/docs/en/setup) nos três sistemas. Use o executável nativo `claude` no terminal. **Claude Desktop não é o cliente utilizado neste artigo.** O executor usa apenas módulos nativos do Node.js. Não há etapa de `npm install`.
 
 > [!IMPORTANT]
-> **OpenCode Go é opcional.** Usamos esse plano para controlar o custo das análises com modelos rápidos e econômicos. Consulte cotas, política de dados e uso de saldo. Se já possui uma assinatura compatível do Claude Code, use `node 0001_tuning_so/src/tuning.mjs init --provider claude` e o login oficial do CLI.
+> **OpenCode Go é opcional.** Usamos esse plano para controlar o custo das análises com modelos rápidos e econômicos. Consulte cotas, política de dados e uso de saldo. Se já possui uma assinatura compatível do Claude Code, use `node src/tuning.mjs init --provider claude` na pasta do laboratório e faça login pelo CLI.
 
-Na raiz do projeto, confira os pré-requisitos e execute a auditoria local. Ela dispensa credenciais de IA.
+**Escolha o bloco do seu sistema.** Execute os comandos em um terminal de usuário comum. Eles criam o clone, preparam o perfil do OpenCode Go e validam a instalação local. Essa etapa dispensa chave de API e preserva as configurações do sistema operacional.
+
+Se já clonou o projeto ou extraiu o ZIP em `~/devops/os-tuning`, comece pelo comando que entra em `0001_tuning_so`. Para usar sua assinatura do Claude, substitua `--provider go` por `--provider claude`.
+
+**Linux e macOS · Bash ou Zsh**
 
 ```bash
-node --version
-git --version
-claude --version
-node 0001_tuning_so/src/tuning.mjs audit
+mkdir -p "$HOME/devops"
+git clone https://github.com/pathbit/pathbit-academy-devops.git "$HOME/devops/os-tuning"
+cd "$HOME/devops/os-tuning/0001_tuning_so"
+node src/tuning.mjs init --provider go
+node src/validate.mjs
+```
+
+**Windows · PowerShell**
+
+```powershell
+New-Item -ItemType Directory -Force -Path "$HOME\devops" | Out-Null
+git clone https://github.com/pathbit/pathbit-academy-devops.git "$HOME\devops\os-tuning"
+Set-Location "$HOME\devops\os-tuning\0001_tuning_so"
+node src/tuning.mjs init --provider go
+node src/validate.mjs
+```
+
+**Como saber se funcionou?** O `init` cria `.claude/settings.local.json` na pasta do laboratório. Procure `Suíte local concluída` e o caminho de `VALIDACAO.md` no terminal. A mensagem `API não consultada` é esperada. Para testar a integração com o provedor, configure a credencial antes de executar `node src/validate.mjs --live`. Essa opção consome cota.
+
+Para fazer a primeira medição, continue na mesma pasta. O comando é igual nos três sistemas.
+
+```bash
+node src/tuning.mjs audit --seconds 15 --job-mib 1536
 ```
 
 Abra o caminho de `RELATORIO.md` impresso no terminal. Para configurar o OpenCode, aplicar e reverter ajustes, siga o [guia do laboratório](0001_tuning_so/README.md).
