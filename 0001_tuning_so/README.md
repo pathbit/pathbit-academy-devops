@@ -59,8 +59,16 @@ Se já clonou o projeto ou extraiu o ZIP em `~/devops/os-tuning`, comece pelo co
 
 **Linux e macOS · Bash ou Zsh**
 
+Crie a pasta de trabalho com a conta que usará o projeto.
+
+```bash
+mkdir -p "$HOME/devops"
+```
+
+Na primeira instalação, a pasta criada já pertence ao seu usuário. Siga direto para o `git clone`.
+
 > [!CAUTION]
-> **Correção opcional de propriedade.** Use o primeiro bloco apenas se precisar atribuir `~/devops` e todo o seu conteúdo ao usuário atual e ao grupo principal dele. O `chown -R` afeta também os outros projetos da pasta. Se a pasta for compartilhada ou se esta for a primeira instalação, pule para o `mkdir`.
+> **Correção opcional de propriedade.** Se a pasta já existia e foi criada com `sudo`, confira o conteúdo antes de continuar. O `chown -R` abaixo atribui `~/devops` e todos os projetos dentro dela ao usuário atual e ao seu grupo principal. Pule este bloco em pastas compartilhadas. Nunca amplie o comando para todo o `$HOME`.
 
 ```bash
 if [ -d "$HOME/devops" ] && [ ! -L "$HOME/devops" ]; then
@@ -68,8 +76,9 @@ if [ -d "$HOME/devops" ] && [ ! -L "$HOME/devops" ]; then
 fi
 ```
 
+Clone o repositório e prepare o laboratório.
+
 ```bash
-mkdir -p "$HOME/devops"
 git clone https://github.com/pathbit/pathbit-academy-devops.git "$HOME/devops/os-tuning"
 cd "$HOME/devops/os-tuning/0001_tuning_so"
 node src/tuning.mjs setup
