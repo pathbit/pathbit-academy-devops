@@ -328,6 +328,15 @@ Se já clonou o projeto ou extraiu o ZIP em `~/devops/os-tuning`, comece pelo co
 
 **Linux e macOS · Bash ou Zsh**
 
+> [!CAUTION]
+> **Correção opcional de propriedade.** Use o primeiro bloco apenas se precisar atribuir `~/devops` e todo o seu conteúdo ao usuário atual e ao grupo principal dele. O `chown -R` afeta também os outros projetos da pasta. Se a pasta for compartilhada ou se esta for a primeira instalação, pule para o `mkdir`.
+
+```bash
+if [ -d "$HOME/devops" ] && [ ! -L "$HOME/devops" ]; then
+    sudo chown -R "$(id -un):$(id -gn)" "$HOME/devops"
+fi
+```
+
 ```bash
 mkdir -p "$HOME/devops"
 git clone https://github.com/pathbit/pathbit-academy-devops.git "$HOME/devops/os-tuning"
