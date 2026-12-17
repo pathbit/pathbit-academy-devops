@@ -336,6 +336,8 @@ node src/tuning.mjs plan --seconds 30 --workloads swap,compile,database
 node src/tuning.mjs apply --seconds 30 --workloads swap,compile,database
 ```
 
+No Windows, consulte o [ensaio completo com OpenCode Go, cinco cargas e rollback no PowerShell](article/ARTICLE.md#ciclo-assistido-no-windows-com-cinco-cargas-e-reversão). O exemplo confere a integração ao vivo, preserva o ID da aplicação e compara o horário do boot antes e depois.
+
 **Para incluir Docker**, use um mecanismo local com suporte a contêineres Linux e a imagem confiável `alpine:3.21`. No Windows, selecione contêineres Linux no Docker Desktop. O executor não instala o Docker, não inicia o serviço e não baixa imagens. Se precisar preparar a imagem, execute `docker pull alpine:3.21` por conta própria. O download é uma etapa separada.
 
 ```sh

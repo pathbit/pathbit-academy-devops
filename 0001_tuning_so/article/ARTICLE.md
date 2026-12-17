@@ -1300,6 +1300,95 @@ Em uma segunda rodada, introduzimos um atraso somente na carga de CPU do laborat
 
 No macOS, o teste independente mediu 190,5 MiB/s de CPU e 71.790,1 MiB/s de cópia. O sistema tinha cerca de 11 mil arquivos abertos para um limite global de 184.320. Ao restringir a aplicação a `maxfiles`, o plano ficou vazio. A execução real terminou sem gravações. Para testar a perda confirmada e a restauração de dois parâmetros no macOS, usamos uma simulação na suíte. As velocidades dos três ambientes refletem máquinas e cargas diferentes. Evite usá-las para classificar os sistemas operacionais.
 
+### Ciclo assistido no Windows com cinco cargas e reversão
+
+Em uma VM, a presença de `docker.exe` e a lista de contextos dizem pouco sobre o mecanismo de contêineres. Na nossa execução, os dois canais locais do Docker Desktop existiam, mas as consultas ao servidor esgotaram o tempo de espera. O teste independente `node src/tuning.mjs benchmark --workloads docker` parou antes de qualquer alteração. Mantivemos os serviços intactos e selecionamos explicitamente as outras cinco cargas.
+
+Para repetir o ensaio, configure o OpenCode Go no projeto e mantenha uma tarefa de CPU estável durante o ciclo. Na pasta `0001_tuning_so`, abra o PowerShell. Execute cada bloco inteiro para que uma falha interrompa as próximas etapas. O exemplo restringe a única escrita possível ao perfil de energia. As cinco cargas medem o efeito dessa alteração. A janela curta de cinco segundos serve para testar o fluxo.
+
+```powershell
+. {
+    $env:TUNING_NO_REBOOT = '1'
+    $cargas = 'cpu,memory,swap,compile,database'
+    $bootInicial = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+    powercfg /getactivescheme
+    node src/tuning.mjs init
+    if ($LASTEXITCODE -ne 0) { throw 'Confira o perfil do projeto' }
+    node src/tuning.mjs doctor --go-access
+    if ($LASTEXITCODE -ne 0) { throw 'Confira o acesso ao OpenCode Go' }
+    node src/validate.mjs --live
+    if ($LASTEXITCODE -ne 0) { throw 'Abra VALIDACAO.md antes de prosseguir' }
+    node src/tuning.mjs plan --only energia --seconds 5 --workloads $cargas
+    if ($LASTEXITCODE -ne 0) { throw 'Confira o plano' }
+}
+```
+
+Verifique o plano antes de seguir. O `apply` coleta a máquina de novo e pode terminar sem mudanças. Este segundo bloco é exclusivo do ensaio de reversão. Ele desfaz o ajuste no final, inclusive se a auditoria ou a conferência falhar.
+
+```powershell
+. {
+    node src/tuning.mjs apply --only energia --seconds 5 --workloads $cargas |
+        Tee-Object -Variable saida
+    $codigo = $LASTEXITCODE
+    if ($codigo -eq 2) { Write-Output 'Reversão automática concluída. Leia o relatório do apply.'; return }
+    if ($codigo -ne 0) { throw 'Confira a aplicação e eventuais pendências' }
+
+    $idApply = [regex]::Match(($saida -join "`n"), '\d{8}T\d{6}Z-[a-f0-9]{8}').Value
+    if (!$idApply) { throw 'Confira o ID da aplicação em .runs antes de prosseguir' }
+    try {
+        node src/tuning.mjs audit --seconds 5
+        if ($LASTEXITCODE -ne 0) { throw 'A auditoria falhou' }
+        node src/tuning.mjs validate $idApply
+        if ($LASTEXITCODE -ne 0) { throw 'A validação encontrou pendências' }
+    } finally {
+        node src/tuning.mjs rollback $idApply
+        $codigoRollback = $LASTEXITCODE
+        powercfg /getactivescheme
+        $bootFinal = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+        Write-Output ("Mesmo boot = " + ($bootFinal -eq $bootInicial))
+        if ($codigoRollback -ne 0) { throw 'Confira as pendências no relatório do rollback' }
+    }
+}
+```
+
+Guarde o ID do `apply`. Cada comando gera seu próprio diretório. O relatório do `validate` compara o estado com os alvos. No relatório do `rollback`, procure **Verificação automática do rollback**, confira o valor original e as pendências. Se o Windows encerrar a sessão antes do bloco `finally`, use [a recuperação da trava](#como-recuperar-uma-escrita-interrompida).
+
+#### Por que a validação acusou divergência se o rollback deu certo?
+
+Executamos o ciclo em uma VM Windows 11 ARM64 com dez processadores lógicos e seis tarefas de SHA-256 em paralelo. A conta OpenCode Go respondeu à consulta de uso. Em seguida, o `--live` comprovou a decisão com MCP, o subagente de rollback e o workflow com dois revisores. Na aplicação real, o Claude Code registrou GLM 5.4 e DeepSeek V4.1 Flash. Os candidatos ficaram restritos ao perfil de energia.
+
+O Windows passou de Equilibrado para Alto desempenho. A primeira medição da compilação subiu 43,71%. Se parássemos aí, o ajuste pareceria excelente. Confira o que aconteceu com as outras cargas na mesma execução, sem introduzir atrasos artificiais.
+
+| Carga | Após ajuste | Confirmação | Após a reversão automática |
+| --- | ---: | ---: | ---: |
+| CPU | −15,37% | −4,19% | −36,57% |
+| Cópia de memória | −12,71% | −6,44% | −24,85% |
+| Acesso a páginas | −25,84% | −6,06% | −13,98% |
+| Compilação V8 | +43,71% | +62,70% | +29,40% |
+| SQLite | +6,42% | −5,45% | −1,34% |
+
+A cópia e o acesso a páginas ficaram pelo menos 5% abaixo da referência nas duas séries. O executor devolveu o código `2` e confirmou o perfil Equilibrado. O arquivo de paginação permaneceu em 71 MiB de uso nas leituras. A queda no acesso a páginas, por si só, não demonstra que o dispositivo de swap ficou mais lento.
+
+Para conferir o comportamento depois da reversão, executamos separadamente `audit`, `validate ID` e `rollback ID` com o ID original da aplicação. O `validate` retornou `1` porque procurava o perfil Alto desempenho. O `rollback` encontrou o valor original, dispensou nova escrita e registrou zero pendências. No uso normal, ao receber `2`, abra o relatório do próprio `apply` e encerre a sequência.
+
+#### O que mudou com janelas de dez segundos?
+
+Repetimos o ensaio com `--seconds 10` no `plan`, no `apply` e no `audit`. Essa opção controla a janela de coleta dos indicadores do sistema. Cada carga continuou com sete amostras após o aquecimento. Mantivemos as seis tarefas em paralelo e o limite de perda de 5%.
+
+| Carga | Unidade | Antes | Após ajuste | Variação |
+| --- | --- | ---: | ---: | ---: |
+| CPU · DEFLATE | MiB/s | 64,2 | 96,4 | +50,14% |
+| Cópia de memória | MiB/s | 36.174,7 | 40.127,4 | +10,93% |
+| Acesso a páginas | milhões de acessos/s | 95,6 | 102,5 | +7,14% |
+| Compilação V8 | compilações/s | 5.308,9 | 6.330,6 | +19,25% |
+| SQLite em memória | transações/s | 142.185,6 | 193.785,7 | +36,29% |
+
+As cinco medianas subiram. Já a sonda de SHA-256 em uma thread caiu de 418,4 para 335,1 MiB/s (−19,9%). Essa sonda descreve a janela do sistema. A decisão de reverter automaticamente usa as medianas das cargas selecionadas. Por isso o `apply` retornou `0` e manteve Alto desempenho. O arquivo de paginação ficou em 71 MiB, sem tráfego de paginação observado.
+
+O `audit` registrou outra oscilação de SHA-256 (−10,2%) enquanto o mesmo perfil permaneceu ativo. O `validate` confirmou um alvo de um. O `rollback` restaurou Equilibrado e a conferência terminou com zero pendências. Nas duas rodadas, o horário de inicialização, o estado do serviço `ssh-agent` e a configuração de DNS verificada permaneceram iguais.
+
+No relatório do rollback, a conclusão sobre o limite de 5% se refere à decisão tomada durante a aplicação. A última linha de cada carga mostra uma nova medição. Mesmo com o perfil original restaurado, a compilação ficou 43,29% abaixo da referência e a CPU ficou 21,16% acima. A conferência comprova a restauração da configuração. Para decidir se vale a pena manter o perfil, repita a tarefa que importa para o seu ambiente e compare tempos com a mesma carga no host.
+
 ### Teste de aplicação e rollback no Windows 11
 
 Para testar a reversão em uma máquina virtual, use uma carga temporária de CPU, bloqueie a solicitação de reinício e restrinja a escrita ao perfil de energia.

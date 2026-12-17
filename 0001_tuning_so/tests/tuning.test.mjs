@@ -2952,7 +2952,17 @@ test("nome-privado", () => {throw Error("detalhe-privado")});
     }
 });
 
-import { decision as assessBenchmark } from "../src/benchmark.mjs";
+import { benchmarkLines, decision as assessBenchmark } from "../src/benchmark.mjs";
+test("Benchmark · distingue ganho após o ajuste de queda após rollback", () => {
+    const sample = (rate) => ({ compile: Array(7).fill(rate) });
+    const report = benchmarkLines({
+        before: sample(100),
+        after: sample(119),
+        restored: sample(57),
+    }).join("\n");
+    assert.match(report, /Após o ajuste, nenhuma mediana.*5%/);
+    assert.match(report, /Após rollback, queda de pelo menos 5%.*Compilação/);
+});
 test("Benchmark · a mediana descarta extremos e a confirmação exige a mesma métrica", () => {
     const before = { cpu: Array(7).fill(100), ram: Array(7).fill(100) };
     const after = { ...before, cpu: [100, 1, 95, 96, 95, 94, 99] };

@@ -102,7 +102,7 @@ export function benchmarkLines(data) {
                   ? "Queda sem confirmação. Medição interrompida."
                   : repeat
                     ? "Resultado inconclusivo. A queda não se repetiu na mesma métrica."
-                    : "Nenhuma queda de 5% ou mais nas medianas.",
+                    : "Após o ajuste, nenhuma mediana das cargas selecionadas caiu 5% ou mais em relação à referência.",
             "",
         );
 
